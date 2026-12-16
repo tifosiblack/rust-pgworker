@@ -17,19 +17,19 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
 repository = "https://github.com/tifosiblack/rust-pgworker"
 
 [workspace.dependencies]
-pgworker-types = { path = "crates/pgworker-types", version = "0.1.0" }
-pgworker-migrate = { path = "crates/pgworker-migrate", version = "0.1.0" }
-pgworker-db = { path = "crates/pgworker-db", version = "0.1.0" }
-pgworker-cron = { path = "crates/pgworker-cron", version = "0.1.0" }
-pgworker-runtime = { path = "crates/pgworker-runtime", version = "0.1.0" }
-pgworker = { path = "crates/pgworker", version = "0.1.0" }
+pgworker-types = { path = "crates/pgworker-types", version = "0.1.1" }
+pgworker-migrate = { path = "crates/pgworker-migrate", version = "0.1.1" }
+pgworker-db = { path = "crates/pgworker-db", version = "0.1.1" }
+pgworker-cron = { path = "crates/pgworker-cron", version = "0.1.1" }
+pgworker-runtime = { path = "crates/pgworker-runtime", version = "0.1.1" }
+pgworker = { path = "crates/pgworker", version = "0.1.1" }
 
 tokio = "1"
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-chrono-0_4"] }

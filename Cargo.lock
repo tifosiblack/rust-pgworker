@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "admin-dashboard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker",
  "serde",
@@ -106,7 +106,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "batch-debounce"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "pgworker",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "cron-digest"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker",
  "serde",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-axum"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker",
  "serde",
@@ -445,7 +445,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello-task"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker",
  "serde",
@@ -690,7 +690,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pgworker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "deadpool-postgres",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "pgworker",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-cron"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "json5",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-db"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "pgworker-migrate",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-migrate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker-types",
  "tokio",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "deadpool-postgres",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "pgworker-types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -899,7 +899,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rate-limiting"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pgworker",
  "serde",

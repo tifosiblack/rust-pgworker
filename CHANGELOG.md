@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.1.1
+
 ### Added
 
 - Published container images are now multi-arch (`linux/amd64` + `linux/arm64`), built via
@@ -14,6 +16,9 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 - Conformance suite's reference implementation bumped from `graphile-worker` 0.16.6 to 0.18.1;
   all 7 conformance checks re-verified passing against the newer version.
+- Routine dependency maintenance: `deadpool-postgres` 0.14→0.15, `toml` 0.8→1.2, and several
+  GitHub Actions bumped (`download-artifact`, `configure-pages`, `deploy-pages`,
+  `upload-pages-artifact`); all re-verified against `cargo fmt`/`clippy`/`test` before merging.
 
 ## 0.1.0
 
