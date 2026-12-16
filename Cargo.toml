@@ -46,6 +46,7 @@ toml = "0.8"
 zod-rs = "1.1"
 rand = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+json5 = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,4 +1,5 @@
-//! Crontab parsing and schedule computation, matching graphile-worker's crontab grammar:
+//! Crontab parsing, schedule matching, backfill, and the distributed-safe scheduling loop,
+//! matching graphile-worker's crontab grammar:
 //!
 //! ```text
 //! * * * * * task ?opts {payload}
@@ -7,40 +8,24 @@
 //! See `PLAN.md` §7 for the full grammar (including `?id=`, `?fill=`, `?max=`, `?queue=`,
 //! `?jobKey=`, `?jobKeyMode=`, `?priority=`) and upstream `docs/cron.md` for the reference
 //! behaviour this must reproduce, including backfill via time phrases like `4w3d2h1m`.
+//!
+//! The crate is split into three modules by concern:
+//! - [`matcher`]: resolving the 5 crontab time fields into number lists and matching a timestamp
+//!   against them (including the date/day-of-week "exclusionary OR" rule).
+//! - [`parse`]: the crontab text grammar (and the equivalent programmatic [`parse::CronItem`]
+//!   API) on top of [`matcher`].
+//! - [`schedule`]/[`runner`]: backfill-on-startup and the per-minute scheduling loop, built on
+//!   the `_private_known_crontabs` table installed by `pgworker-migrate`.
 
-use pgworker_types::{JobKeyMode, WorkerError};
+mod matcher;
+mod parse;
+mod runner;
+mod schedule;
 
-/// One parsed line of a crontab file.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrontabEntry {
-    pub minute: TimeField,
-    pub hour: TimeField,
-    pub day_of_month: TimeField,
-    pub month: TimeField,
-    pub day_of_week: TimeField,
-    pub task_identifier: String,
-    pub id: Option<String>,
-    pub fill_seconds: Option<u32>,
-    pub max_attempts: Option<i16>,
-    pub queue_name: Option<String>,
-    pub job_key: Option<String>,
-    pub job_key_mode: Option<JobKeyMode>,
-    pub priority: Option<i16>,
-    pub payload: serde_json::Value,
-}
-
-/// A single field of the first five crontab columns: `*`, `*/n`, an explicit value, a range, or a
-/// comma-separated combination of these.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TimeField {
-    Every,
-    Step(u32),
-    Values(Vec<u32>),
-}
-
-/// Parses a full crontab file (comments starting with `#`, blank lines ignored).
-///
-/// TODO(M3): implement the grammar described above; see `PLAN.md` §7.
-pub fn parse_crontab(_contents: &str) -> Result<Vec<CrontabEntry>, WorkerError> {
-    unimplemented!("see PLAN.md milestone M3")
-}
+pub use matcher::{CronMatch, TimestampDigest, parse_cron_pattern};
+pub use parse::{
+    CronItem, CronItemOptions, ParsedCronItem, parse_cron_item, parse_cron_items, parse_crontab,
+    parse_crontab_line, parse_time_phrase,
+};
+pub use runner::CronRunner;
+pub use schedule::{register_and_backfill, tick};
