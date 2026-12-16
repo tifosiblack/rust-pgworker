@@ -1,0 +1,132 @@
+//! Task registration: the Rust equivalent of graphile-worker's directory-based task loading (see
+//! `PLAN.md` §8, which documents this as the primary deviation from upstream). A [`TaskList`] maps
+//! task identifiers to async handler functions; `pgworker-runtime` only needs to know which
+//! identifiers exist (to filter the polling query) and how to invoke them, so this type lives here
+//! rather than in the `pgworker` library crate, which will add ergonomic sugar (e.g. a
+//! `#[pgworker::task]` attribute macro) around it in milestone M4.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use pgworker_types::Job;
+
+/// A future returned by a task handler, boxed so [`TaskList`] can store handlers of different
+/// concrete future types in one map.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The outcome of running a task. `Err` carries the message recorded as the job's `last_error`
+/// and triggers the exponential back-off retry; richer structured errors (e.g. distinguishing a
+/// permanent failure from a transient one) are left to milestone M4's public API.
+pub type TaskResult = Result<(), String>;
+
+/// A boxed, cloneable task handler.
+pub type TaskFn = Arc<dyn Fn(Job) -> BoxFuture<'static, TaskResult> + Send + Sync>;
+
+/// A registry of task identifier -> handler, built with a small builder, e.g.:
+///
+/// ```
+/// use pgworker_runtime::TaskList;
+///
+/// let tasks = TaskList::new().task("send_email", |job| async move {
+///     println!("sending email for job {}", job.id);
+///     Ok(())
+/// });
+/// ```
+#[derive(Clone, Default)]
+pub struct TaskList {
+    tasks: HashMap<String, TaskFn>,
+}
+
+impl TaskList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a handler under `identifier`, overwriting any previous handler for the same
+    /// name.
+    pub fn task<F, Fut>(mut self, identifier: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Job) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = TaskResult> + Send + 'static,
+    {
+        self.tasks.insert(
+            identifier.into(),
+            Arc::new(move |job| Box::pin(handler(job))),
+        );
+        self
+    }
+
+    pub fn get(&self, identifier: &str) -> Option<&TaskFn> {
+        self.tasks.get(identifier)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// All registered identifiers, in no particular order; used to build the `task_id = any(..)`
+    /// filter for the polling query (see [`pgworker_db::register_tasks`]).
+    pub fn identifiers(&self) -> Vec<String> {
+        self.tasks.keys().cloned().collect()
+    }
+}
+
+impl std::fmt::Debug for TaskList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskList")
+            .field("identifiers", &self.identifiers())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use serde_json::json;
+
+    fn dummy_job(task_identifier: &str) -> Job {
+        Job {
+            id: 1,
+            task_identifier: task_identifier.to_string(),
+            payload: json!({}),
+            queue_name: None,
+            run_at: Utc::now(),
+            attempts: 1,
+            max_attempts: 25,
+            last_error: None,
+            created_at: Utc::now(),
+            key: None,
+            priority: 0,
+            flags: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn registers_and_invokes_handlers_by_identifier() {
+        let tasks = TaskList::new()
+            .task("a", |_job| async { Ok(()) })
+            .task("b", |_job| async { Err("boom".to_string()) });
+
+        assert!(tasks.get("a").is_some());
+        assert!(tasks.get("b").is_some());
+        assert!(tasks.get("missing").is_none());
+
+        let result_a = (tasks.get("a").unwrap())(dummy_job("a")).await;
+        assert_eq!(result_a, Ok(()));
+        let result_b = (tasks.get("b").unwrap())(dummy_job("b")).await;
+        assert_eq!(result_b, Err("boom".to_string()));
+    }
+
+    #[test]
+    fn identifiers_lists_every_registered_task() {
+        let tasks = TaskList::new()
+            .task("a", |_job| async { Ok(()) })
+            .task("b", |_job| async { Ok(()) });
+        let mut ids = tasks.identifiers();
+        ids.sort();
+        assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
+    }
+}

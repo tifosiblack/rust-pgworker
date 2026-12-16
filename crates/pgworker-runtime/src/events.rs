@@ -23,6 +23,22 @@ pub enum WorkerEvent {
         job_id: i64,
         error: String,
     },
+    /// An in-flight job was aborted and returned to the queue uncounted, because forceful
+    /// shutdown began before it finished.
+    JobReturned {
+        job_id: i64,
+    },
+    /// A poll found no runnable job.
+    PollEmpty {
+        worker_id: String,
+    },
+    /// A poll, complete, fail, or stale-lock-sweep query failed; the worker will retry after a
+    /// short delay rather than crash the whole pool.
+    Error {
+        context: &'static str,
+        message: String,
+    },
+    StaleLockSweepComplete,
     GracefulShutdownStarted,
     GracefulShutdownComplete,
     ForcefulShutdownStarted,

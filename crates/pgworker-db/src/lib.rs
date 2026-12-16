@@ -8,6 +8,13 @@
 //! the SQL functions themselves (see `crates/pgworker-migrate/sql/0002_add_job.sql`), not
 //! reimplemented here.
 
+mod poll;
+
+pub use poll::{
+    FailedJobSpec, complete_jobs, fail_jobs, fetch_jobs, register_tasks, reset_locked_at,
+    return_jobs,
+};
+
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -55,22 +62,22 @@ impl From<&JobSpec> for PgJobSpec {
 /// snapshot, so a single combined query joining straight back to `_private_tasks`/
 /// `_private_job_queues` would not see a task/queue the very same statement just inserted (this
 /// was confirmed the hard way — see the `job_select_from` approach this replaced in git history).
-struct RawJob {
-    id: i64,
-    task_id: i32,
-    job_queue_id: Option<i32>,
-    payload: Value,
-    run_at: DateTime<Utc>,
-    attempts: i16,
-    max_attempts: i16,
-    last_error: Option<String>,
-    created_at: DateTime<Utc>,
-    key: Option<String>,
-    priority: i16,
-    flags: Option<Vec<String>>,
+pub(crate) struct RawJob {
+    pub(crate) id: i64,
+    pub(crate) task_id: i32,
+    pub(crate) job_queue_id: Option<i32>,
+    pub(crate) payload: Value,
+    pub(crate) run_at: DateTime<Utc>,
+    pub(crate) attempts: i16,
+    pub(crate) max_attempts: i16,
+    pub(crate) last_error: Option<String>,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) key: Option<String>,
+    pub(crate) priority: i16,
+    pub(crate) flags: Option<Vec<String>>,
 }
 
-fn row_to_raw_job(row: &Row) -> RawJob {
+pub(crate) fn row_to_raw_job(row: &Row) -> RawJob {
     RawJob {
         id: row.get("id"),
         task_id: row.get("task_id"),
@@ -112,7 +119,11 @@ async fn resolve_names(
     Ok((row.get("task_identifier"), row.get("queue_name")))
 }
 
-fn raw_job_into_job(raw: RawJob, task_identifier: String, queue_name: Option<String>) -> Job {
+pub(crate) fn raw_job_into_job(
+    raw: RawJob,
+    task_identifier: String,
+    queue_name: Option<String>,
+) -> Job {
     Job {
         id: raw.id,
         task_identifier,
@@ -131,7 +142,7 @@ fn raw_job_into_job(raw: RawJob, task_identifier: String, queue_name: Option<Str
 
 /// Converts a `jsonb` flag map (`{"flag1": true, ...}`, as produced by `jsonb_object_agg` in
 /// `add_job`/`add_jobs`) back into the sorted list of set flag names used by `Job`/`JobSpec`.
-fn flags_from_jsonb(value: Option<Value>) -> Option<Vec<String>> {
+pub(crate) fn flags_from_jsonb(value: Option<Value>) -> Option<Vec<String>> {
     let object = value?;
     let object = object.as_object()?;
     if object.is_empty() {
@@ -315,15 +326,4 @@ pub async fn remove_job(
     let job = raw_job_into_job(raw, task_identifier, queue_name);
     tracing::debug!(job_id = job.id, %job_key, "removed/cleared job");
     Ok(Some(job))
-}
-
-/// Claims and returns up to `batch_size` runnable jobs using `SELECT ... FOR UPDATE SKIP LOCKED`,
-/// respecting queue serialization, priority ordering and forbidden flags. See `PLAN.md` §6.
-pub async fn fetch_jobs(
-    _client: &tokio_postgres::Client,
-    _schema: &str,
-    _batch_size: i32,
-    _forbidden_flags: &[String],
-) -> Result<Vec<Job>, WorkerError> {
-    unimplemented!("see PLAN.md milestone M2")
 }

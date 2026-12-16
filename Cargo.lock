@@ -742,10 +742,15 @@ dependencies = [
 name = "pgworker-runtime"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "deadpool-postgres",
+ "futures-util",
  "pgworker-cron",
  "pgworker-db",
+ "pgworker-migrate",
  "pgworker-types",
+ "rand",
+ "serde_json",
  "tokio",
  "tokio-postgres",
  "tracing",

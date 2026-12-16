@@ -1,0 +1,354 @@
+//! Integration tests for the polling/claim/complete/fail/return/stale-lock-sweep queries (M2),
+//! against a real Postgres instance (see `CONTRIBUTING.md`). Skips (passes trivially) if
+//! `DATABASE_URL` is unset.
+
+use pgworker_db::FailedJobSpec;
+use pgworker_types::JobSpec;
+use serde_json::json;
+use tokio_postgres::NoTls;
+
+async fn test_schema(suffix: &str) -> Option<(tokio_postgres::Client, String)> {
+    let url = std::env::var("DATABASE_URL").ok()?;
+    let (mut client, connection) = tokio_postgres::connect(&url, NoTls)
+        .await
+        .expect("failed to connect to DATABASE_URL");
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            eprintln!("postgres connection error: {e}");
+        }
+    });
+
+    let schema = format!("pgworker_test_poll_{suffix}");
+    client
+        .batch_execute(&format!("drop schema if exists \"{schema}\" cascade;"))
+        .await
+        .expect("failed to drop pre-existing test schema");
+    pgworker_migrate::run_migrations(&mut client, &schema)
+        .await
+        .expect("failed to run migrations");
+    Some((client, schema))
+}
+
+#[tokio::test]
+async fn register_tasks_is_idempotent() {
+    let Some((client, schema)) = test_schema("register").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let identifiers = vec!["task_a".to_string(), "task_b".to_string()];
+    let map1 = pgworker_db::register_tasks(&client, &schema, &identifiers)
+        .await
+        .expect("first registration should succeed");
+    assert_eq!(map1.len(), 2);
+    assert!(map1.values().any(|v| v == "task_a"));
+    assert!(map1.values().any(|v| v == "task_b"));
+
+    // Re-registering (even with an overlapping but different set) must not duplicate rows nor
+    // change the ids already assigned.
+    let more = vec!["task_a".to_string(), "task_c".to_string()];
+    let map2 = pgworker_db::register_tasks(&client, &schema, &more)
+        .await
+        .expect("second registration should succeed");
+    assert_eq!(map2.len(), 2);
+    let task_a_id_1 = map1.iter().find(|(_, v)| *v == "task_a").map(|(k, _)| *k);
+    let task_a_id_2 = map2.iter().find(|(_, v)| *v == "task_a").map(|(k, _)| *k);
+    assert_eq!(task_a_id_1, task_a_id_2);
+}
+
+async fn task_ids(client: &tokio_postgres::Client, schema: &str, names: &[&str]) -> Vec<i32> {
+    let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+    pgworker_db::register_tasks(client, schema, &names)
+        .await
+        .expect("register_tasks should succeed")
+        .into_keys()
+        .collect()
+}
+
+#[tokio::test]
+async fn fetch_jobs_claims_and_locks_available_job() {
+    let Some((client, schema)) = test_schema("fetch_basic").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].task_identifier, "send_email");
+    assert_eq!(jobs[0].attempts, 1, "fetch_jobs increments attempts");
+
+    // The job is now locked; a second fetch (even by a different worker) must not see it.
+    let jobs_again = pgworker_db::fetch_jobs(&client, &schema, "worker-2", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert!(jobs_again.is_empty());
+}
+
+#[tokio::test]
+async fn fetch_jobs_respects_forbidden_flags() {
+    let Some((client, schema)) = test_schema("fetch_flags").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let mut spec = JobSpec::new("flagged");
+    spec.flags = Some(vec!["no-fetch".to_string()]);
+    pgworker_db::add_job(&client, &schema, &spec)
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["flagged"]).await;
+
+    let forbidden = vec!["no-fetch".to_string()];
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &forbidden)
+        .await
+        .expect("fetch_jobs should succeed");
+    assert!(jobs.is_empty(), "job with a forbidden flag must be skipped");
+
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "without forbidden flags the job is claimable"
+    );
+}
+
+#[tokio::test]
+async fn fetch_jobs_serializes_named_queues() {
+    let Some((client, schema)) = test_schema("fetch_queue").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let mut spec1 = JobSpec::new("queued");
+    spec1.queue_name = Some("q1".into());
+    let mut spec2 = JobSpec::new("queued");
+    spec2.queue_name = Some("q1".into());
+    pgworker_db::add_job(&client, &schema, &spec1)
+        .await
+        .expect("add_job 1 should succeed");
+    pgworker_db::add_job(&client, &schema, &spec2)
+        .await
+        .expect("add_job 2 should succeed");
+    let ids = task_ids(&client, &schema, &["queued"]).await;
+
+    // Even with a batch size covering both jobs, only one job from the serialized queue may be
+    // claimed at a time.
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(jobs.len(), 1, "named queue must serialize job claims");
+    let first_id = jobs[0].id;
+
+    // Completing the first job releases the queue so the second job becomes claimable.
+    pgworker_db::complete_jobs(&client, &schema, "worker-1", &[first_id])
+        .await
+        .expect("complete_jobs should succeed");
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "second queued job becomes available after the first completes"
+    );
+    assert_ne!(jobs[0].id, first_id);
+}
+
+#[tokio::test]
+async fn complete_jobs_deletes_job() {
+    let Some((client, schema)) = test_schema("complete").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    let job_id = jobs[0].id;
+
+    pgworker_db::complete_jobs(&client, &schema, "worker-1", &[job_id])
+        .await
+        .expect("complete_jobs should succeed");
+
+    let row = client
+        .query_opt(
+            &format!("select id from \"{schema}\".jobs where id = $1"),
+            &[&job_id],
+        )
+        .await
+        .expect("query should succeed");
+    assert!(row.is_none(), "completed job should be deleted");
+}
+
+#[tokio::test]
+async fn fail_jobs_schedules_retry_with_backoff_and_records_error() {
+    let Some((client, schema)) = test_schema("fail").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    let job = &jobs[0];
+    assert_eq!(job.attempts, 1);
+
+    pgworker_db::fail_jobs(
+        &client,
+        &schema,
+        "worker-1",
+        &[FailedJobSpec {
+            job_id: job.id,
+            attempts: job.attempts,
+            message: "boom".to_string(),
+            replacement_payload: None,
+        }],
+    )
+    .await
+    .expect("fail_jobs should succeed");
+
+    let row = client
+        .query_one(
+            &format!(
+                "select last_error, locked_by, run_at > now() as run_at_in_future from \"{schema}\".jobs where id = $1"
+            ),
+            &[&job.id],
+        )
+        .await
+        .expect("query should succeed");
+    let last_error: Option<String> = row.get("last_error");
+    let locked_by: Option<String> = row.get("locked_by");
+    let run_at_in_future: bool = row.get("run_at_in_future");
+    assert_eq!(last_error.as_deref(), Some("boom"));
+    assert!(locked_by.is_none(), "failed job must be unlocked");
+    assert!(run_at_in_future, "failed job must back off into the future");
+}
+
+#[tokio::test]
+async fn fail_jobs_replaces_payload_when_given() {
+    let Some((client, schema)) = test_schema("fail_payload").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    let job = &jobs[0];
+
+    pgworker_db::fail_jobs(
+        &client,
+        &schema,
+        "worker-1",
+        &[FailedJobSpec {
+            job_id: job.id,
+            attempts: job.attempts,
+            message: "boom".to_string(),
+            replacement_payload: Some(json!({"retry": true})),
+        }],
+    )
+    .await
+    .expect("fail_jobs should succeed");
+
+    let row = client
+        .query_one(
+            &format!("select payload from \"{schema}\"._private_jobs where id = $1"),
+            &[&job.id],
+        )
+        .await
+        .expect("query should succeed");
+    let payload: serde_json::Value = row.get("payload");
+    assert_eq!(payload, json!({"retry": true}));
+}
+
+#[tokio::test]
+async fn return_jobs_decrements_attempts_and_unlocks_immediately() {
+    let Some((client, schema)) = test_schema("return").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    let job_id = jobs[0].id;
+    assert_eq!(jobs[0].attempts, 1);
+
+    pgworker_db::return_jobs(&client, &schema, "worker-1", &[job_id])
+        .await
+        .expect("return_jobs should succeed");
+
+    // The job should be immediately claimable again (run_at untouched) with attempts reset.
+    let jobs_again = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(jobs_again.len(), 1);
+    assert_eq!(jobs_again[0].id, job_id);
+    assert_eq!(
+        jobs_again[0].attempts, 1,
+        "return_jobs decremented back to 0, then this fetch incremented it to 1 again"
+    );
+}
+
+#[tokio::test]
+async fn reset_locked_at_releases_stale_locks() {
+    let Some((client, schema)) = test_schema("reset_locked").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    let job_id = jobs[0].id;
+
+    // Simulate a worker that died 5 hours ago without completing/failing/returning the job.
+    client
+        .execute(
+            &format!(
+                "update \"{schema}\"._private_jobs set locked_at = now() - interval '5 hours' where id = $1"
+            ),
+            &[&job_id],
+        )
+        .await
+        .expect("backdating locked_at should succeed");
+
+    pgworker_db::reset_locked_at(&client, &schema)
+        .await
+        .expect("reset_locked_at should succeed");
+
+    let jobs_again = pgworker_db::fetch_jobs(&client, &schema, "worker-2", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+    assert_eq!(jobs_again.len(), 1, "stale lock should have been released");
+    assert_eq!(jobs_again[0].id, job_id);
+}

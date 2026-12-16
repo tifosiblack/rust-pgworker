@@ -4,24 +4,9 @@
 
 pub mod backoff;
 mod events;
+mod pool;
+mod task;
 
 pub use events::{WorkerEvent, WorkerEvents};
-
-/// Configuration for a running worker pool. Filled in incrementally as milestones M2/M4/M5 land;
-/// kept minimal during scaffolding (M0) so the workspace compiles.
-#[derive(Debug, Clone)]
-pub struct RuntimeOptions {
-    pub schema: String,
-    pub concurrency: u32,
-    pub poll_interval_ms: u64,
-}
-
-impl Default for RuntimeOptions {
-    fn default() -> Self {
-        Self {
-            schema: pgworker_types::DEFAULT_SCHEMA.to_string(),
-            concurrency: 1,
-            poll_interval_ms: 2000,
-        }
-    }
-}
+pub use pool::{RuntimeOptions, WorkerPool};
+pub use task::{TaskFn, TaskList, TaskResult};
