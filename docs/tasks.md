@@ -46,3 +46,42 @@ delete-on-success behaviour). Returning `Err(...)` fails the job and schedules a
 
 > **Status**: the richer `JobHelpers` argument (logger, job metadata, database access, matching
 > upstream's `helpers`) lands with `PLAN.md` milestone M4; today's signature is the minimal shape.
+
+## Validating payloads
+
+`payload` arrives as an untyped `serde_json::Value` — there is no compile-time guarantee about
+its shape, since it was serialized from whatever the caller passed to `add_job()` (SQL or
+library), potentially a long time ago under an older version of the task. **We recommend
+validating every payload at the top of the handler** rather than trusting its shape, using
+[`zod-rs`](https://zod.rs), a Zod-inspired runtime schema validation library for Rust.
+
+Derive a schema from a struct and validate-and-parse in one call:
+
+```rust
+use serde::{Deserialize, Serialize};
+use zod_rs::prelude::*;
+
+#[derive(Debug, Serialize, Deserialize, ZodSchema)]
+struct SendEmailPayload {
+    #[zod(email)]
+    to: String,
+    #[zod(min_length(1), max_length(200))]
+    subject: String,
+}
+
+let tasks = TaskList::new().task("send_email", |payload| async move {
+    let SendEmailPayload { to, subject } =
+        SendEmailPayload::validate_and_parse(&payload).map_err(|e| e.to_string())?;
+    // ... send the email ...
+    Ok(())
+});
+```
+
+`validate_and_parse` returns a `Result`, so a malformed payload turns into a task failure (with a
+precise, field-path error message such as `to: Invalid email address`) and is retried with
+back-off like any other error, instead of panicking deep inside the handler on a missing or
+mistyped field. For array payloads (e.g. the [batch/debounce pattern](job-key.md)), compose a
+derived schema with the `array()` builder: `array(Item::schema()).safe_parse(&payload)`. See the
+`examples/` directory for a validated handler in every example task, and `examples/admin-dashboard`
+for validating HTTP request bodies with zod-rs's standalone builder API (`object()`, `string()`,
+`number()`, `array()`) when there is no payload struct to derive from.

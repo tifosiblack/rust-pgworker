@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 pgworker.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+serde_json.workspace = true
+zod-rs.workspace = true
 
 [lints]
 workspace = true
