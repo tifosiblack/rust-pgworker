@@ -42,6 +42,25 @@ pub enum WorkerEvent {
     GracefulShutdownStarted,
     GracefulShutdownComplete,
     ForcefulShutdownStarted,
+    /// The local queue refilled from the database, claiming `count` jobs in one round trip
+    /// (graphile-worker's `localQueue:getJobs:complete`).
+    LocalQueueRefilled {
+        count: usize,
+    },
+    /// The local queue tried to refill but the database had nothing claimable right now
+    /// (graphile-worker's `localQueue:getJobs:complete` with zero jobs).
+    LocalQueueEmpty,
+    /// A job sitting in the local queue exceeded its `ttl` before any slot ran it, and was
+    /// released back to the database uncounted (graphile-worker's `localQueue:returnJobs`).
+    LocalQueueJobExpired {
+        job_id: i64,
+    },
+    /// The local queue is waiting out the remainder of `refetch_delay` before trying another
+    /// refill, because the previous refill found nothing (graphile-worker's
+    /// `localQueue:refetchDelay:started`/`...:elapsed`).
+    LocalQueueRefetchDelayed {
+        delay_ms: u64,
+    },
 }
 
 /// A broadcast sender/receiver pair for `WorkerEvent`s, handed out via `Runner::events()`.

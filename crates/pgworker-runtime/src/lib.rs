@@ -4,9 +4,13 @@
 
 pub mod backoff;
 mod events;
+mod forbidden_flags;
+mod local_queue;
 mod pool;
 mod task;
 
 pub use events::{WorkerEvent, WorkerEvents};
+pub use forbidden_flags::{ForbiddenFlags, ForbiddenFlagsFn};
+pub use local_queue::{LocalQueue, LocalQueueOptions};
 pub use pool::{RuntimeOptions, WorkerPool};
-pub use task::{TaskFn, TaskList, TaskResult};
+pub use task::{BoxFuture, TaskFn, TaskList, TaskResult};

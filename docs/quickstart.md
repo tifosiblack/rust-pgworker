@@ -1,9 +1,9 @@
 # Quickstart
 
 > **Status**: rust-pgworker is under active development (see `PLAN.md`, kept locally and not
-> committed). The schema/SQL API, worker runtime, cron, and library/CLI entry points described
-> below are implemented and tested; admin functions (`WorkerUtils::complete_jobs` and friends) and
-> the local-queue/forbidden-flags performance features are still landing.
+> committed). The schema/SQL API, worker runtime (including the local queue and dynamic
+> forbidden flags), cron, and library/CLI entry points described below are implemented and
+> tested; admin functions (`WorkerUtils::complete_jobs` and friends) are still landing.
 
 ## Run a worker
 

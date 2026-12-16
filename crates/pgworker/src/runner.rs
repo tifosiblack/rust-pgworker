@@ -172,7 +172,7 @@ async fn drain_until_empty(
     schema: String,
     tasks: TaskList,
     task_ids: Vec<i32>,
-    forbidden_flags: Vec<String>,
+    forbidden_flags: pgworker_runtime::ForbiddenFlags,
 ) -> Result<(), WorkerError> {
     use rand::RngExt;
 
@@ -180,9 +180,9 @@ async fn drain_until_empty(
     let client = connect(&pg_config).await?;
 
     loop {
+        let flags = forbidden_flags.resolve().await;
         let mut jobs =
-            pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &forbidden_flags)
-                .await?;
+            pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &flags).await?;
         let Some(job) = jobs.pop() else {
             return Ok(());
         };

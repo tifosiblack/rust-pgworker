@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use pgworker_runtime::TaskList;
+use pgworker_runtime::{ForbiddenFlags, ForbiddenFlagsFn, LocalQueueOptions, TaskList};
 
 /// Options accepted by [`crate::run`], [`crate::run_once`] and [`crate::run_migrations`].
 ///
@@ -17,7 +17,10 @@ pub struct WorkerOptions {
     /// Number of jobs run concurrently (graphile-worker's `concurrentJobs`).
     pub concurrency: u32,
     pub poll_interval: Duration,
-    pub forbidden_flags: Vec<String>,
+    pub forbidden_flags: ForbiddenFlags,
+    /// Enables the local-queue performance feature; see
+    /// [`pgworker_runtime::RuntimeOptions::local_queue`]. `None` (the default) disables it.
+    pub local_queue: Option<LocalQueueOptions>,
     pub graceful_shutdown_timeout: Duration,
     pub stale_lock_min_interval: Duration,
     pub stale_lock_max_interval: Duration,
@@ -38,7 +41,8 @@ impl WorkerOptions {
             tasks,
             concurrency: 1,
             poll_interval: Duration::from_millis(2000),
-            forbidden_flags: Vec::new(),
+            forbidden_flags: ForbiddenFlags::default(),
+            local_queue: None,
             graceful_shutdown_timeout: Duration::from_secs(5),
             stale_lock_min_interval: Duration::from_secs(8 * 60),
             stale_lock_max_interval: Duration::from_secs(10 * 60),
@@ -62,8 +66,23 @@ impl WorkerOptions {
         self
     }
 
+    /// Sets a fixed list of flags that are never claimable. See [`Self::forbidden_flags_fn`] for
+    /// a list re-evaluated before every poll.
     pub fn forbidden_flags(mut self, forbidden_flags: Vec<String>) -> Self {
-        self.forbidden_flags = forbidden_flags;
+        self.forbidden_flags = ForbiddenFlags::Static(forbidden_flags);
+        self
+    }
+
+    /// Sets an async closure called fresh before every poll (and before every local-queue
+    /// refill) to compute the current list of forbidden flags.
+    pub fn forbidden_flags_fn(mut self, forbidden_flags_fn: ForbiddenFlagsFn) -> Self {
+        self.forbidden_flags = ForbiddenFlags::Dynamic(forbidden_flags_fn);
+        self
+    }
+
+    /// Enables the local-queue performance feature with the given configuration.
+    pub fn local_queue(mut self, local_queue: LocalQueueOptions) -> Self {
+        self.local_queue = Some(local_queue);
         self
     }
 
@@ -86,6 +105,7 @@ impl From<&WorkerOptions> for pgworker_runtime::RuntimeOptions {
             concurrency: options.concurrency,
             poll_interval: options.poll_interval,
             forbidden_flags: options.forbidden_flags.clone(),
+            local_queue: options.local_queue.clone(),
             graceful_shutdown_timeout: options.graceful_shutdown_timeout,
             stale_lock_min_interval: options.stale_lock_min_interval,
             stale_lock_max_interval: options.stale_lock_max_interval,

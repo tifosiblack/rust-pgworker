@@ -45,9 +45,56 @@ environment variable, then assembled `PG*` libpq environment variables (`PGHOST`
 ## Library options (`WorkerOptions`)
 
 The Rust equivalent of graphile-worker's `RunnerOptions`: connection string, schema, task list,
-concurrency, poll interval, forbidden flags, graceful-shutdown timeout, stale-lock sweep interval,
-max pool size, and an optional crontab. See the `pgworker` crate's rustdoc for the authoritative,
-up-to-date field list (`pgworker::WorkerOptions`).
+concurrency, poll interval, forbidden flags, an optional local queue, graceful-shutdown timeout,
+stale-lock sweep interval, max pool size, and an optional crontab. See the `pgworker` crate's
+rustdoc for the authoritative, up-to-date field list (`pgworker::WorkerOptions`).
+
+### Forbidden flags
+
+`forbidden_flags` excludes jobs whose `flags` intersect it from being claimed. It accepts either
+a fixed list, set once:
+
+```rust,no_run
+# use pgworker::{TaskList, WorkerOptions};
+# let tasks = TaskList::new();
+let options = WorkerOptions::new("postgres:///my_db", tasks)
+    .forbidden_flags(vec!["maintenance-mode".to_string()]);
+```
+
+or an async closure, re-evaluated fresh before every poll (and before every local-queue refill),
+matching upstream's `forbiddenFlagsFn` — useful for pausing a class of jobs at runtime without
+restarting the worker:
+
+```rust,no_run
+# use pgworker::{TaskList, WorkerOptions};
+# let tasks = TaskList::new();
+let options = WorkerOptions::new("postgres:///my_db", tasks).forbidden_flags_fn(std::sync::Arc::new(
+    || Box::pin(async { vec!["maintenance-mode".to_string()] }),
+));
+```
+
+### Local queue
+
+`local_queue`, matching upstream's `worker.localQueue`, is an opt-in performance feature: instead
+of every idle concurrent slot claiming one job at a time directly from Postgres, a single shared
+fetch claims a batch of `size` jobs in one round trip and hands them out to idle slots from
+memory. `ttl` bounds how long a claimed-but-not-yet-run job may sit in the queue before it is
+released back to the database uncounted; `refetch_delay` is the minimum time between two refills
+that both found nothing to claim.
+
+```rust,no_run
+# use pgworker::{LocalQueueOptions, TaskList, WorkerOptions};
+# use std::time::Duration;
+# let tasks = TaskList::new();
+let options = WorkerOptions::new("postgres:///my_db", tasks).local_queue(LocalQueueOptions {
+    size: 20,
+    ttl: Duration::from_secs(5 * 60),
+    refetch_delay: Duration::from_secs(1),
+});
+```
+
+Disabled (`None`) by default, matching upstream's opt-in behaviour; see [Events](events.md) for
+the lifecycle events it emits.
 
 ## Entry points
 

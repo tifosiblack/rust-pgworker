@@ -21,7 +21,9 @@
 //! # }
 //! ```
 
-pub use pgworker_runtime::{TaskFn, TaskList, TaskResult, WorkerEvent};
+pub use pgworker_runtime::{
+    ForbiddenFlags, ForbiddenFlagsFn, LocalQueueOptions, TaskFn, TaskList, TaskResult, WorkerEvent,
+};
 pub use pgworker_types::{Job, JobKeyMode, JobSpec, WorkerError};
 
 mod connection;

@@ -2,6 +2,7 @@
 //! slots immediately on `jobs:insert`/`<schema>:migration`, a periodic stale-lock sweep, and
 //! graceful/forceful shutdown. See `PLAN.md` §6.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, Pool};
@@ -14,6 +15,8 @@ use tokio::task::JoinHandle;
 use tokio_postgres::{AsyncMessage, NoTls};
 
 use crate::events::{WorkerEvent, WorkerEvents};
+use crate::forbidden_flags::ForbiddenFlags;
+use crate::local_queue::{LocalQueue, LocalQueueOptions};
 use crate::task::TaskList;
 
 /// Configuration for a running worker pool.
@@ -25,7 +28,12 @@ pub struct RuntimeOptions {
     pub concurrency: u32,
     /// How long an idle slot waits before polling again if no `LISTEN` wake-up arrives first.
     pub poll_interval: Duration,
-    pub forbidden_flags: Vec<String>,
+    pub forbidden_flags: ForbiddenFlags,
+    /// When set, enables the local-queue performance feature (see `crate::local_queue`): a
+    /// single shared batch fetch claims `size` jobs at once and hands them out to idle slots
+    /// from memory, instead of every slot claiming one job at a time directly from Postgres.
+    /// `None` (the default) disables it, matching upstream's opt-in behaviour.
+    pub local_queue: Option<LocalQueueOptions>,
     /// How long [`WorkerPool::graceful_shutdown`] waits for in-flight jobs to finish before
     /// escalating to a forceful shutdown. Matches upstream's `gracefulShutdownAbortTimeout`
     /// (default 5s).
@@ -45,7 +53,8 @@ impl Default for RuntimeOptions {
             schema: pgworker_types::DEFAULT_SCHEMA.to_string(),
             concurrency: 1,
             poll_interval: Duration::from_millis(2000),
-            forbidden_flags: Vec::new(),
+            forbidden_flags: ForbiddenFlags::default(),
+            local_queue: None,
             graceful_shutdown_timeout: Duration::from_secs(5),
             stale_lock_min_interval: Duration::from_secs(8 * 60),
             stale_lock_max_interval: Duration::from_secs(10 * 60),
@@ -118,6 +127,19 @@ impl WorkerPool {
             events.clone(),
         )));
 
+        // When local-queue mode is enabled, every job claimed by the pool is locked under this
+        // single shared id (not each slot's own id), since the claim itself happens in one
+        // shared batch fetch rather than per slot.
+        let local_queue = options.local_queue.as_ref().map(|lq_options| {
+            (
+                Arc::new(LocalQueue::new(format!(
+                    "worker-{:016x}",
+                    rand::rng().random::<u64>()
+                ))),
+                lq_options.clone(),
+            )
+        });
+
         let mut slot_handles = Vec::with_capacity(options.concurrency as usize);
         for _ in 0..options.concurrency.max(1) {
             let worker_id = format!("worker-{:016x}", rand::rng().random::<u64>());
@@ -129,6 +151,7 @@ impl WorkerPool {
                 task_ids.clone(),
                 options.forbidden_flags.clone(),
                 options.poll_interval,
+                local_queue.clone(),
                 wake_tx.subscribe(),
                 graceful_rx.clone(),
                 forceful_rx.clone(),
@@ -202,8 +225,9 @@ async fn run_slot(
     worker_id: String,
     tasks: TaskList,
     task_ids: Vec<i32>,
-    forbidden_flags: Vec<String>,
+    forbidden_flags: ForbiddenFlags,
     poll_interval: Duration,
+    local_queue: Option<(Arc<LocalQueue>, LocalQueueOptions)>,
     mut wake_rx: broadcast::Receiver<()>,
     mut graceful_rx: watch::Receiver<bool>,
     mut forceful_rx: watch::Receiver<bool>,
@@ -214,43 +238,78 @@ async fn run_slot(
             return;
         }
 
-        let client = match pool.get().await {
-            Ok(client) => client,
-            Err(e) => {
-                let _ = events.send(WorkerEvent::Error {
-                    context: "pool.get",
-                    message: e.to_string(),
-                });
-                tokio::time::sleep(poll_interval).await;
-                continue;
-            }
-        };
-
-        let fetched =
-            pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &forbidden_flags)
-                .await;
-        drop(client);
-
-        let job = match fetched {
-            Ok(mut jobs) if !jobs.is_empty() => jobs.remove(0),
-            Ok(_) => {
-                let _ = events.send(WorkerEvent::PollEmpty {
-                    worker_id: worker_id.clone(),
-                });
-                tokio::select! {
-                    _ = wake_rx.recv() => {}
-                    () = tokio::time::sleep(poll_interval) => {}
-                    _ = graceful_rx.changed() => {}
+        // In local-queue mode, every job is claimed (and therefore locked) under the queue's own
+        // shared id, not this slot's; `worker_id` below tracks whichever id actually holds the
+        // lock on `job`, so complete/fail/return always target the right rows.
+        let (job, worker_id) = if let Some((queue, lq_options)) = &local_queue {
+            match queue
+                .take_job(
+                    &pool,
+                    &schema,
+                    &task_ids,
+                    &forbidden_flags,
+                    lq_options,
+                    &events,
+                )
+                .await
+            {
+                Ok(Some(job)) => (job, queue.worker_id().to_string()),
+                Ok(None) => {
+                    tokio::select! {
+                        _ = wake_rx.recv() => {}
+                        () = tokio::time::sleep(poll_interval) => {}
+                        _ = graceful_rx.changed() => {}
+                    }
+                    continue;
                 }
-                continue;
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Error {
+                        context: "local_queue.take_job",
+                        message: e.to_string(),
+                    });
+                    tokio::time::sleep(poll_interval).await;
+                    continue;
+                }
             }
-            Err(e) => {
-                let _ = events.send(WorkerEvent::Error {
-                    context: "fetch_jobs",
-                    message: e.to_string(),
-                });
-                tokio::time::sleep(poll_interval).await;
-                continue;
+        } else {
+            let client = match pool.get().await {
+                Ok(client) => client,
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Error {
+                        context: "pool.get",
+                        message: e.to_string(),
+                    });
+                    tokio::time::sleep(poll_interval).await;
+                    continue;
+                }
+            };
+
+            let flags = forbidden_flags.resolve().await;
+            let fetched =
+                pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &flags).await;
+            drop(client);
+
+            match fetched {
+                Ok(mut jobs) if !jobs.is_empty() => (jobs.remove(0), worker_id.clone()),
+                Ok(_) => {
+                    let _ = events.send(WorkerEvent::PollEmpty {
+                        worker_id: worker_id.clone(),
+                    });
+                    tokio::select! {
+                        _ = wake_rx.recv() => {}
+                        () = tokio::time::sleep(poll_interval) => {}
+                        _ = graceful_rx.changed() => {}
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Error {
+                        context: "fetch_jobs",
+                        message: e.to_string(),
+                    });
+                    tokio::time::sleep(poll_interval).await;
+                    continue;
+                }
             }
         };
 
