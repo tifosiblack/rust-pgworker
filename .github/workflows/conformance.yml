@@ -1,0 +1,60 @@
+name: Conformance
+
+on:
+  schedule:
+    # 03:17 UTC daily — avoids piling onto the hour alongside everyone else's cron jobs.
+    - cron: "17 3 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CONFORMANCE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/pgworker_conformance
+
+jobs:
+  conformance:
+    name: graphile-worker conformance suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pgworker_conformance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: conformance/package-lock.json
+      - name: Build pgworker CLI
+        run: cargo build -p pgworker-cli --bin pgworker --locked
+      - name: Install conformance dependencies
+        working-directory: conformance
+        run: npm install
+      - name: Install both schemas
+        working-directory: conformance
+        run: npm run install-schema
+      - name: Run conformance suite
+        working-directory: conformance
+        run: npm run compare

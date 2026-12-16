@@ -8,6 +8,7 @@
     "compare": "node compare.mjs"
   },
   "dependencies": {
-    "graphile-worker": "^0.16.6"
+    "graphile-worker": "^0.16.6",
+    "pg": "^8.23.1"
   }
 }
