@@ -23,5 +23,5 @@ tag) via the release workflow; see `.github/workflows/release.yml`.
 
 ## Local development
 
-`docker-compose.yml` starts a PostgreSQL 16 instance on port `55432` with `fixtures/schema.sql`
+`docker-compose.yml` starts a PostgreSQL 16 instance on port `55450` with `fixtures/schema.sql`
 preloaded, used by `cargo test --workspace` and the examples.

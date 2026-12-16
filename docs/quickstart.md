@@ -9,7 +9,7 @@ Start the fixture database and run the CLI against it:
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://postgres:postgres@localhost:55432/pgworker
+export DATABASE_URL=postgres://postgres:postgres@localhost:55450/pgworker
 cargo run -p pgworker-cli -- --schema-only   # installs/upgrades the `pgworker` schema
 ```
 

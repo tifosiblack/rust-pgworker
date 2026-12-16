@@ -719,7 +719,9 @@ name = "pgworker-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "pgworker-migrate",
  "pgworker-types",
+ "postgres-types",
  "serde_json",
  "tokio",
  "tokio-postgres",
@@ -731,6 +733,7 @@ name = "pgworker-migrate"
 version = "0.1.0"
 dependencies = [
  "pgworker-types",
+ "tokio",
  "tokio-postgres",
  "tracing",
 ]
@@ -784,6 +787,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "postgres-derive"
+version = "0.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3def401f8155d891598ce4c20522c8305c416aa5ed41c0654301c4c0201fea2"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -810,6 +825,7 @@ dependencies = [
  "bytes",
  "chrono",
  "fallible-iterator",
+ "postgres-derive",
  "postgres-protocol",
  "serde_core",
  "serde_json",

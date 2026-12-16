@@ -8,8 +8,8 @@ You need a stable Rust toolchain (pinned in `rust-toolchain.toml`) and Docker fo
 database. Node.js 24 is needed only for the documentation site.
 
 ```sh
-docker compose up -d                        # PostgreSQL 16 with fixtures/schema.sql on port 55432
-export DATABASE_URL=postgres://postgres:postgres@localhost:55432/pgworker
+docker compose up -d                        # PostgreSQL 16 with fixtures/schema.sql on port 55450
+export DATABASE_URL=postgres://postgres:postgres@localhost:55450/pgworker
 cargo test --workspace
 ```
 

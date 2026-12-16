@@ -49,7 +49,7 @@ and what runs — each crate under `crates/` currently compiles but most functio
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://postgres:postgres@localhost:55432/pgworker
+export DATABASE_URL=postgres://postgres:postgres@localhost:55450/pgworker
 cargo run -p pgworker-cli -- --schema-only
 ```
 
@@ -74,8 +74,8 @@ limiting.
 ## Development
 
 ```sh
-docker compose up -d                        # fixture database on port 55432
-export DATABASE_URL=postgres://postgres:postgres@localhost:55432/pgworker
+docker compose up -d                        # fixture database on port 55450
+export DATABASE_URL=postgres://postgres:postgres@localhost:55450/pgworker
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```

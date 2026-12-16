@@ -5,7 +5,7 @@ until there are no runnable jobs left (`run_once`).
 
 ```sh
 docker compose up -d
-export DATABASE_URL=postgres://postgres:postgres@localhost:55432/pgworker
+export DATABASE_URL=postgres://postgres:postgres@localhost:55450/pgworker
 cargo run -p hello-task
 ```
 
