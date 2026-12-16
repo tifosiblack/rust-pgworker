@@ -109,11 +109,20 @@ async fn successful_job_is_executed_and_removed() {
     let done = wait_until(|| ran.load(Ordering::SeqCst) == 1, Duration::from_secs(5)).await;
     assert!(done, "task should have run exactly once");
 
-    let remaining = client
-        .query_one(&format!("select count(*) from \"{schema}\".jobs"), &[])
-        .await
-        .expect("count query should succeed");
-    let count: i64 = remaining.get(0);
+    // The handler resolving only means the task body ran; `complete_jobs` (which removes the
+    // row) is awaited afterwards, so poll for it rather than racing a single query against it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let count: i64 = loop {
+        let current: i64 = client
+            .query_one(&format!("select count(*) from \"{schema}\".jobs"), &[])
+            .await
+            .expect("count query should succeed")
+            .get(0);
+        if current == 0 || tokio::time::Instant::now() >= deadline {
+            break current;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(count, 0, "completed job should be removed from the queue");
 
     pool.graceful_shutdown().await;
