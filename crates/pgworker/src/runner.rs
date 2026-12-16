@@ -208,7 +208,7 @@ async fn drain_until_empty(
         let attempts = job.attempts;
         match handler(job).await {
             Ok(()) => {
-                pgworker_db::complete_jobs(&client, &schema, &worker_id, &[job_id]).await?;
+                pgworker_db::batch_complete_jobs(&client, &schema, &worker_id, &[job_id]).await?;
             }
             Err(message) => {
                 pgworker_db::fail_jobs(

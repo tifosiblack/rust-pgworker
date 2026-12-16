@@ -369,15 +369,20 @@ async fn run_slot(
                 let client = pool.get().await;
                 match client {
                     Ok(client) => {
-                        match pgworker_db::complete_jobs(&client, &schema, &worker_id, &[job_id])
-                            .await
+                        match pgworker_db::batch_complete_jobs(
+                            &client,
+                            &schema,
+                            &worker_id,
+                            &[job_id],
+                        )
+                        .await
                         {
                             Ok(()) => {
                                 let _ = events.send(WorkerEvent::JobSuccess { job_id });
                             }
                             Err(e) => {
                                 let _ = events.send(WorkerEvent::Error {
-                                    context: "complete_jobs",
+                                    context: "batch_complete_jobs",
                                     message: e.to_string(),
                                 });
                             }

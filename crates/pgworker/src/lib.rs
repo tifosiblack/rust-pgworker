@@ -21,6 +21,7 @@
 //! # }
 //! ```
 
+pub use pgworker_db::{CleanupTask, RescheduleOptions};
 pub use pgworker_runtime::{
     ForbiddenFlags, ForbiddenFlagsFn, LocalQueueOptions, TaskFn, TaskList, TaskResult, WorkerEvent,
 };

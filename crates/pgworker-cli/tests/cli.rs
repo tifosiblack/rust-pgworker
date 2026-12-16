@@ -34,24 +34,57 @@ fn schema_only_installs_the_schema_then_exits() {
 }
 
 #[test]
-fn cleanup_fails_clearly_as_not_yet_implemented() {
+fn cleanup_runs_against_a_real_schema() {
+    let Some(url) = test_database_url() else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let schema = "pgworker_test_cli_cleanup";
+
+    // Install the schema first (--cleanup does not create it).
+    let schema_only = Command::new(env!("CARGO_BIN_EXE_pgworker"))
+        .args(["--connection", &url, "--schema", schema, "--schema-only"])
+        .output()
+        .expect("failed to run pgworker binary");
+    assert!(schema_only.status.success());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pgworker"))
+        .args([
+            "--connection",
+            &url,
+            "--schema",
+            schema,
+            "--cleanup",
+            "GC_JOB_QUEUES,GC_TASK_IDENTIFIERS,DELETE_PERMAFAILED_JOBS",
+        ])
+        .output()
+        .expect("failed to run pgworker binary");
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn cleanup_rejects_an_unknown_task() {
     let Some(url) = test_database_url() else {
         eprintln!("DATABASE_URL not set, skipping");
         return;
     };
 
     let output = Command::new(env!("CARGO_BIN_EXE_pgworker"))
-        .args(["--connection", &url, "--cleanup", "GC_TASK_IDENTIFIERS"])
+        .args(["--connection", &url, "--cleanup", "NOT_A_REAL_TASK"])
         .output()
         .expect("failed to run pgworker binary");
 
-    assert!(
-        !output.status.success(),
-        "--cleanup should fail until M6 lands"
-    );
+    assert!(!output.status.success(), "unknown cleanup task should fail");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("not yet implemented"),
+        stderr.contains("invalid cleanup task"),
         "stderr was: {stderr}"
     );
 }

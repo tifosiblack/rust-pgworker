@@ -7,6 +7,7 @@ name = "admin-dashboard"
 version = "0.1.0"
 dependencies = [
  "pgworker",
+ "serde",
  "serde_json",
  "tokio",
  "zod-rs",

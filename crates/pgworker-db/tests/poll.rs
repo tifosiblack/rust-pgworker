@@ -149,9 +149,9 @@ async fn fetch_jobs_serializes_named_queues() {
     let first_id = jobs[0].id;
 
     // Completing the first job releases the queue so the second job becomes claimable.
-    pgworker_db::complete_jobs(&client, &schema, "worker-1", &[first_id])
+    pgworker_db::batch_complete_jobs(&client, &schema, "worker-1", &[first_id])
         .await
-        .expect("complete_jobs should succeed");
+        .expect("batch_complete_jobs should succeed");
     let jobs = pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 10, &[])
         .await
         .expect("fetch_jobs should succeed");
@@ -164,7 +164,7 @@ async fn fetch_jobs_serializes_named_queues() {
 }
 
 #[tokio::test]
-async fn complete_jobs_deletes_job() {
+async fn batch_complete_jobs_deletes_job() {
     let Some((client, schema)) = test_schema("complete").await else {
         eprintln!("DATABASE_URL not set, skipping");
         return;
@@ -179,9 +179,9 @@ async fn complete_jobs_deletes_job() {
         .expect("fetch_jobs should succeed");
     let job_id = jobs[0].id;
 
-    pgworker_db::complete_jobs(&client, &schema, "worker-1", &[job_id])
+    pgworker_db::batch_complete_jobs(&client, &schema, "worker-1", &[job_id])
         .await
-        .expect("complete_jobs should succeed");
+        .expect("batch_complete_jobs should succeed");
 
     let row = client
         .query_opt(

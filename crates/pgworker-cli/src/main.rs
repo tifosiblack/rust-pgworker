@@ -105,7 +105,12 @@ async fn run(cli: Cli) -> Result<(), String> {
     })?;
 
     if let Some(targets) = &cli.cleanup {
-        return cleanup(targets);
+        let schema = cli
+            .schema
+            .clone()
+            .or(file_config.schema.clone())
+            .unwrap_or_else(|| pgworker_types::DEFAULT_SCHEMA.to_string());
+        return cleanup(&connection_string, &schema, targets).await;
     }
 
     let schema = cli
@@ -146,11 +151,21 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
-/// `--cleanup` requires the admin-function bindings landing in milestone M6; until then, fail
-/// clearly rather than silently doing nothing.
-fn cleanup(_targets: &str) -> Result<(), String> {
-    Err(
-        "--cleanup is not yet implemented; see PLAN.md milestone M6 (admin functions & cleanup)"
-            .to_string(),
-    )
+/// Parses `--cleanup`'s comma-separated task list, connects, runs them, then exits. This
+/// binary has no dynamic task-directory loading (see the module doc comment), so there is no
+/// "tasks this deploy still needs" list to pass as `task_identifiers_to_keep` — every currently
+/// unused task identifier is eligible for `GC_TASK_IDENTIFIERS`.
+async fn cleanup(connection_string: &str, schema: &str, targets: &str) -> Result<(), String> {
+    let tasks: Vec<pgworker::CleanupTask> = targets
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(pgworker::CleanupTask::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let utils = pgworker::WorkerUtils::connect(connection_string, schema)
+        .await
+        .map_err(|e| e.to_string())?;
+    utils.cleanup(&tasks, &[]).await.map_err(|e| e.to_string())
 }

@@ -8,10 +8,15 @@
 //! the SQL functions themselves (see `crates/pgworker-migrate/sql/0002_add_job.sql`), not
 //! reimplemented here.
 
+mod admin;
 mod poll;
 
+pub use admin::{
+    CleanupTask, RescheduleOptions, cleanup, complete_jobs, force_unlock_workers,
+    permanently_fail_jobs, reschedule_jobs,
+};
 pub use poll::{
-    FailedJobSpec, complete_jobs, fail_jobs, fetch_jobs, register_tasks, reset_locked_at,
+    FailedJobSpec, batch_complete_jobs, fail_jobs, fetch_jobs, register_tasks, reset_locked_at,
     return_jobs,
 };
 
@@ -249,7 +254,7 @@ pub async fn add_jobs(
 /// Batch equivalent of [`resolve_names`] for [`add_jobs`]: resolves every distinct
 /// `task_id`/`job_queue_id` referenced by `raws` in 2 round trips total (instead of 2 per job),
 /// for the same read-committed-snapshot reason described on [`resolve_names`].
-async fn resolve_names_bulk(
+pub(crate) async fn resolve_names_bulk(
     client: &tokio_postgres::Client,
     schema: &str,
     raws: &[RawJob],

@@ -3,12 +3,12 @@
 //! and registering task identifiers. See `PLAN.md` §6.
 //!
 //! These are distinct from the `complete_jobs`/`permanently_fail_jobs`/`reschedule_jobs` *SQL
-//! functions* installed by `0003_admin_functions.sql` (bound to Rust in milestone M6 for the
-//! `WorkerUtils`-equivalent admin handle): those operate on arbitrary job ids regardless of which
-//! worker (if any) holds the lock, bypassing it only after 4 hours. The functions here are the
-//! runtime's own job-claiming/release protocol: every statement is scoped to `locked_by =
-//! <worker_id>`, matching graphile-worker's `getJobs`/`completeJobs`/`failJobs`/`returnJobs`/
-//! `resetLockedAt` (see `src/sql/*.ts` upstream) function-for-function.
+//! functions* (bound to Rust in [`crate::admin`] for the `WorkerUtils`-equivalent admin handle):
+//! those operate on arbitrary job ids regardless of which worker (if any) holds the lock,
+//! bypassing it only after 4 hours. The functions here are the runtime's own job-claiming/release
+//! protocol: every statement is scoped to `locked_by = <worker_id>`, matching graphile-worker's
+//! `getJobs`/`batchCompleteJobs`/`batchFailJobs`/`returnJobs`/`resetLockedAt` (see `src/sql/*.ts`
+//! upstream) function-for-function.
 
 use std::collections::HashMap;
 
@@ -168,7 +168,12 @@ left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = lock
 /// the "has a queue" code path (a harmless no-op `update ... from j` for queue-less jobs) rather
 /// than branching into two separate queries for queued/unqueued jobs purely as a performance
 /// micro-optimisation — see `docs/deviations.md`.
-pub async fn complete_jobs(
+///
+/// Not to be confused with the `complete_jobs` *SQL function* (bound by
+/// `pgworker_db::admin::complete_jobs`): that one operates on arbitrary job ids regardless of
+/// which worker (if any) holds the lock, for admin tooling. This one is the runtime's own
+/// claim-and-release protocol, scoped to the calling worker's own lock.
+pub async fn batch_complete_jobs(
     client: &tokio_postgres::Client,
     schema: &str,
     worker_id: &str,
