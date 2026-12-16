@@ -5,6 +5,13 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Documentation
+
+- Clarified in `docs/deviations.md` that `--no-prepared-statements` (for PgBouncer
+  transaction-pooling compatibility) is a deliberate, tracked gap rather than an oversight:
+  implementing it properly would require routing every SQL call through the simple query
+  protocol with manually escaped parameters, which is deferred rather than shipped half-done.
+
 ## 0.1.1
 
 ### Added
