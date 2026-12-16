@@ -1,0 +1,229 @@
+//! The main entry points: [`run`] (long-running), [`run_once`] (drain and exit), and the
+//! [`Runner`] handle `run` returns. See `PLAN.md` §8.
+
+use chrono::Utc;
+use pgworker_db::FailedJobSpec;
+use pgworker_runtime::{RuntimeOptions, TaskList, WorkerEvent, WorkerPool};
+use pgworker_types::{Job, JobSpec, WorkerError};
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
+
+use crate::WorkerOptions;
+use crate::connection::{build_pool, connect, parse_config};
+
+/// The `CronRunner` background task and the means to stop it, kept separate from the worker
+/// pool's own shutdown signal so cron can be started independently of whether a crontab was
+/// actually provided.
+struct CronHandle {
+    shutdown_tx: watch::Sender<bool>,
+    join: JoinHandle<()>,
+}
+
+/// A running worker, returned by [`run`]. Equivalent to graphile-worker's `Runner` object
+/// (`.stop()`, `.addJob()`, `.events`, `.promise`).
+pub struct Runner {
+    pool: Option<WorkerPool>,
+    cron: Option<CronHandle>,
+    admin_pool: deadpool_postgres::Pool,
+    schema: String,
+}
+
+impl Runner {
+    /// Subscribes to the pool's event stream (see `PLAN.md` §10). Panics if called after
+    /// [`Runner::stop`]/[`Runner::wait`] (which consume the runner).
+    pub fn events(&self) -> broadcast::Receiver<WorkerEvent> {
+        self.pool
+            .as_ref()
+            .expect("Runner::events called after shutdown")
+            .events()
+    }
+
+    /// Adds a job using a small dedicated connection pool (separate from the worker pool's own
+    /// polling connections), matching graphile-worker's `runner.addJob()`.
+    pub async fn add_job(&self, spec: &JobSpec) -> Result<Job, WorkerError> {
+        let client = self
+            .admin_pool
+            .get()
+            .await
+            .map_err(|e| WorkerError::Database(e.to_string()))?;
+        pgworker_db::add_job(&client, &self.schema, spec).await
+    }
+
+    /// Stops claiming new jobs, waits for in-flight jobs (up to the configured graceful-shutdown
+    /// timeout) and for the cron loop (if any) to notice and exit, then returns.
+    pub async fn stop(mut self) {
+        if let Some(cron) = self.cron.take() {
+            let _ = cron.shutdown_tx.send(true);
+            let _ = cron.join.await;
+        }
+        if let Some(pool) = self.pool.take() {
+            pool.graceful_shutdown().await;
+        }
+    }
+
+    /// Blocks until Ctrl-C (SIGINT) is received, then performs a graceful [`Runner::stop`].
+    /// Equivalent to graphile-worker's `runner.promise` in the common "run until the process is
+    /// asked to exit" usage pattern.
+    pub async fn wait(self) {
+        if tokio::signal::ctrl_c().await.is_err() {
+            tracing::warn!("failed to listen for ctrl-c; stopping immediately");
+        }
+        self.stop().await;
+    }
+}
+
+/// Starts migrations, the worker pool, and (if configured) cron scheduling, returning a
+/// [`Runner`] handle immediately — equivalent to graphile-worker's `run()`.
+pub async fn run(options: WorkerOptions) -> Result<Runner, WorkerError> {
+    let pg_config = parse_config(&options.connection_string)?;
+
+    let mut migrate_client = connect(&pg_config).await?;
+    pgworker_migrate::run_migrations(&mut migrate_client, &options.schema).await?;
+    drop(migrate_client);
+
+    let runtime_options: RuntimeOptions = (&options).into();
+    let pool = WorkerPool::spawn(pg_config.clone(), options.tasks.clone(), runtime_options).await?;
+
+    let cron = match options.crontab {
+        Some(crontab_text) => Some(start_cron(&pg_config, &options.schema, &crontab_text).await?),
+        None => None,
+    };
+
+    let admin_pool = build_pool(pg_config, 2)?;
+
+    Ok(Runner {
+        pool: Some(pool),
+        cron,
+        admin_pool,
+        schema: options.schema,
+    })
+}
+
+async fn start_cron(
+    pg_config: &tokio_postgres::Config,
+    schema: &str,
+    crontab_text: &str,
+) -> Result<CronHandle, WorkerError> {
+    let items = pgworker_cron::parse_crontab(crontab_text)?;
+    let cron_runner = pgworker_cron::CronRunner::new(schema.to_string(), items)?;
+    let client = connect(pg_config).await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let join = tokio::spawn(async move {
+        cron_runner.run(&client, shutdown_rx).await;
+    });
+    Ok(CronHandle { shutdown_tx, join })
+}
+
+/// Runs every currently-available job to completion, then returns — equivalent to
+/// graphile-worker's `runOnce()`.
+///
+/// Unlike [`run`], this does not start the `LISTEN` wake-up connection or the stale-lock sweep
+/// (there is no point waiting for notifications about jobs scheduled for a process that is about
+/// to exit); `concurrency` slots each loop claiming and running one job at a time until a claim
+/// finds nothing, so distinct slots never duplicate work (the same `SELECT ... FOR UPDATE SKIP
+/// LOCKED` claim used by [`run`]'s pool), but a job inserted *after* every slot has already seen
+/// an empty claim will not be picked up — matching upstream's "run whatever is currently
+/// available" semantics.
+pub async fn run_once(options: WorkerOptions) -> Result<(), WorkerError> {
+    if options.tasks.is_empty() {
+        return Err(WorkerError::Config(
+            "no runnable tasks: TaskList must not be empty".to_string(),
+        ));
+    }
+
+    let pg_config = parse_config(&options.connection_string)?;
+    let mut client = connect(&pg_config).await?;
+    pgworker_migrate::run_migrations(&mut client, &options.schema).await?;
+
+    let identifiers = options.tasks.identifiers();
+    let task_ids: Vec<i32> = pgworker_db::register_tasks(&client, &options.schema, &identifiers)
+        .await?
+        .into_keys()
+        .collect();
+
+    if let Some(crontab_text) = &options.crontab {
+        let items = pgworker_cron::parse_crontab(crontab_text)?;
+        pgworker_cron::register_and_backfill(&client, &options.schema, &items, Utc::now()).await?;
+    }
+    drop(client);
+
+    let mut handles = Vec::with_capacity(options.concurrency.max(1) as usize);
+    for _ in 0..options.concurrency.max(1) {
+        let pg_config = pg_config.clone();
+        let schema = options.schema.clone();
+        let tasks = options.tasks.clone();
+        let task_ids = task_ids.clone();
+        let forbidden_flags = options.forbidden_flags.clone();
+        handles.push(tokio::spawn(async move {
+            drain_until_empty(pg_config, schema, tasks, task_ids, forbidden_flags).await
+        }));
+    }
+
+    for handle in handles {
+        handle
+            .await
+            .map_err(|e| WorkerError::Config(format!("worker task panicked: {e}")))??;
+    }
+    Ok(())
+}
+
+async fn drain_until_empty(
+    pg_config: tokio_postgres::Config,
+    schema: String,
+    tasks: TaskList,
+    task_ids: Vec<i32>,
+    forbidden_flags: Vec<String>,
+) -> Result<(), WorkerError> {
+    use rand::RngExt;
+
+    let worker_id = format!("worker-{:016x}", rand::rng().random::<u64>());
+    let client = connect(&pg_config).await?;
+
+    loop {
+        let mut jobs =
+            pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &forbidden_flags)
+                .await?;
+        let Some(job) = jobs.pop() else {
+            return Ok(());
+        };
+
+        let Some(handler) = tasks.get(&job.task_identifier).cloned() else {
+            // Shouldn't happen: fetch_jobs filters on task_ids built from this same TaskList.
+            pgworker_db::fail_jobs(
+                &client,
+                &schema,
+                &worker_id,
+                &[FailedJobSpec {
+                    job_id: job.id,
+                    attempts: job.attempts,
+                    message: format!("no handler registered for task '{}'", job.task_identifier),
+                    replacement_payload: None,
+                }],
+            )
+            .await?;
+            continue;
+        };
+
+        let job_id = job.id;
+        let attempts = job.attempts;
+        match handler(job).await {
+            Ok(()) => {
+                pgworker_db::complete_jobs(&client, &schema, &worker_id, &[job_id]).await?;
+            }
+            Err(message) => {
+                pgworker_db::fail_jobs(
+                    &client,
+                    &schema,
+                    &worker_id,
+                    &[FailedJobSpec {
+                        job_id,
+                        attempts,
+                        message,
+                        replacement_payload: None,
+                    }],
+                )
+                .await?;
+            }
+        }
+    }
+}

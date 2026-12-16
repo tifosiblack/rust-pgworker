@@ -1,7 +1,9 @@
 # Quickstart
 
-> **Status**: rust-pgworker is in early development (see `PLAN.md`, kept locally and not committed).
-> The commands below describe the target developer experience; most are not runnable yet.
+> **Status**: rust-pgworker is under active development (see `PLAN.md`, kept locally and not
+> committed). The schema/SQL API, worker runtime, cron, and library/CLI entry points described
+> below are implemented and tested; admin functions (`WorkerUtils::complete_jobs` and friends) and
+> the local-queue/forbidden-flags performance features are still landing.
 
 ## Run a worker
 
@@ -15,7 +17,7 @@ cargo run -p pgworker-cli -- --schema-only   # installs/upgrades the `pgworker` 
 
 ## Register a task and run it
 
-A task is just an `async fn(payload) -> Result<(), String>` registered under a name, since Rust has
+A task is just an `async fn(Job) -> Result<(), String>` registered under a name, since Rust has
 no equivalent of dynamically loading files from a `tasks/` directory (see
 [Task executors](tasks.md) for why this differs from graphile-worker):
 
@@ -24,13 +26,14 @@ use pgworker::{TaskList, WorkerOptions};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let tasks = TaskList::new().task("send_email", |payload| async move {
-        println!("sending email: {payload}");
+    let tasks = TaskList::new().task("send_email", |job| async move {
+        println!("sending email: {}", job.payload);
         Ok(())
     });
 
     let options = WorkerOptions::new("postgres:///my_db", tasks);
-    pgworker::run(options).await?;
+    let runner = pgworker::run(options).await?;
+    runner.wait().await; // blocks until Ctrl-C, then shuts down gracefully
     Ok(())
 }
 ```

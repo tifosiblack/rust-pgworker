@@ -6,7 +6,7 @@ obtainable from a running `Runner`:
 
 ```rust,no_run
 # async fn example(runner: &pgworker::Runner) {
-let mut events = runner.events().subscribe();
+let mut events = runner.events();
 while let Ok(event) = events.recv().await {
     if let pgworker::WorkerEvent::JobSuccess { job_id } = event {
         println!("job {job_id} completed");

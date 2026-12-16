@@ -1,2 +1,2 @@
-crontab
-0 9 * * * send_digest
+# Every day at 09:00, send the daily digest to the team.
+0 9 * * * send_digest {"recipient":"team@example.com"}

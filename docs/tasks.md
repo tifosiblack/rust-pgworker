@@ -15,11 +15,12 @@ loading. Instead, tasks are **registered by name before the worker starts**, usi
 use pgworker::TaskList;
 
 let tasks = TaskList::new()
-    .task("send_email", |payload| async move {
-        // ... do the work ...
+    .task("send_email", |job| async move {
+        // job.payload is the untyped JSON payload; job also carries id, attempts,
+        // task_identifier, run_at, and the other `jobs` view columns.
         Ok(())
     })
-    .task("convert_image", |payload| async move {
+    .task("convert_image", |job| async move {
         Ok(())
     });
 ```
@@ -37,19 +38,19 @@ mapping from `tasks/*.js` files to `TaskList` entries.
 ## Task executor signature
 
 ```rust
-async fn(payload: serde_json::Value) -> Result<(), String>
+async fn(job: pgworker::Job) -> Result<(), String>
 ```
 
 Returning `Ok(())` marks the job successful (it is deleted from the queue, matching upstream's
 delete-on-success behaviour). Returning `Err(...)` fails the job and schedules a retry with
-[exponential back-off](error-handling.md#task-failure).
-
-> **Status**: the richer `JobHelpers` argument (logger, job metadata, database access, matching
-> upstream's `helpers`) lands with `PLAN.md` milestone M4; today's signature is the minimal shape.
+[exponential back-off](error-handling.md#task-failure). `Job` carries everything from the
+`<schema>.jobs` view (id, `task_identifier`, `payload`, `attempts`, `run_at`, ...) — there is no
+separate `JobHelpers` argument; direct database access or a structured logger from within a
+handler is left to the application (e.g. via its own connection pool captured in the closure).
 
 ## Validating payloads
 
-`payload` arrives as an untyped `serde_json::Value` — there is no compile-time guarantee about
+`job.payload` arrives as an untyped `serde_json::Value` — there is no compile-time guarantee about
 its shape, since it was serialized from whatever the caller passed to `add_job()` (SQL or
 library), potentially a long time ago under an older version of the task. **We recommend
 validating every payload at the top of the handler** rather than trusting its shape, using
@@ -69,9 +70,9 @@ struct SendEmailPayload {
     subject: String,
 }
 
-let tasks = TaskList::new().task("send_email", |payload| async move {
+let tasks = TaskList::new().task("send_email", |job| async move {
     let SendEmailPayload { to, subject } =
-        SendEmailPayload::validate_and_parse(&payload).map_err(|e| e.to_string())?;
+        SendEmailPayload::validate_and_parse(&job.payload).map_err(|e| e.to_string())?;
     // ... send the email ...
     Ok(())
 });
