@@ -19,7 +19,9 @@ docker run --rm -e DATABASE_URL=postgres://... pgworker
 ## Published image
 
 Each tagged release publishes `ghcr.io/tifosiblack/rust-pgworker:<version>` (and a `<major>.<minor>`
-tag) via the release workflow; see `.github/workflows/release.yml`.
+tag) via the release workflow; see `.github/workflows/release.yml`. Images are multi-arch
+(`linux/amd64` and `linux/arm64`), so `docker pull`/`docker run` picks the right variant
+automatically on both platforms.
 
 ## Local development
 

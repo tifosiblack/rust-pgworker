@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Added
+
+- Published container images are now multi-arch (`linux/amd64` + `linux/arm64`), built via
+  QEMU-backed `buildx`; verified locally that both variants compile and run correctly.
+
 ### Changed
 
 - Conformance suite's reference implementation bumped from `graphile-worker` 0.16.6 to 0.18.1;
