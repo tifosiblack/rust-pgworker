@@ -35,4 +35,5 @@ upstream documents.
 - Backfill only affects previously-known entries, not newly added ones.
 - Scheduled jobs go through the normal queue, so they get the same retries/back-off as any other job.
 
-> **Status**: crontab parsing and scheduling are tracked in `PLAN.md` milestone M3.
+See [`examples/cron-digest`](https://github.com/tifosiblack/rust-pgworker/tree/main/examples/cron-digest)
+for a runnable crontab-scheduled task.

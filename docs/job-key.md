@@ -40,4 +40,16 @@ SELECT pgworker.remove_job('my_batch');
 A locked (running) job cannot be removed outright; its key is cleared so it won't run again via
 that key, but the in-flight execution completes.
 
-> **Status**: the job-key state machine is tracked in `PLAN.md` milestone M1.
+## Rust usage
+
+```rust
+use pgworker::{JobKeyMode, JobSpec};
+
+utils
+    .add_job(&JobSpec {
+        job_key: Some("my_batch".to_string()),
+        job_key_mode: JobKeyMode::PreserveRunAt,
+        ..JobSpec::new("process_events")
+    })
+    .await?;
+```

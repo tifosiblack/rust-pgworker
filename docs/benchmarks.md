@@ -1,7 +1,10 @@
 # Benchmarks
 
-> **Status**: no benchmark numbers yet — rust-pgworker is pre-M1 (see `PLAN.md`). This page will be
-> filled in once the worker runtime (milestone M2) is functional enough to measure.
+> **Status**: no numbers yet. A fair comparison needs the same side-by-side setup used by the
+> [conformance phase](https://github.com/tifosiblack/rust-pgworker/tree/main/conformance)
+> (`PLAN.md` milestone M8), which installs real graphile-worker next to this project against the
+> same Postgres instance — this page will be filled in once that harness exists and gains a
+> throughput mode.
 
 ## Planned methodology
 

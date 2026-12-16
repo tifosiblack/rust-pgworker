@@ -2,8 +2,9 @@
 //! `PLAN.md` §8, which documents this as the primary deviation from upstream). A [`TaskList`] maps
 //! task identifiers to async handler functions; `pgworker-runtime` only needs to know which
 //! identifiers exist (to filter the polling query) and how to invoke them, so this type lives here
-//! rather than in the `pgworker` library crate, which will add ergonomic sugar (e.g. a
-//! `#[pgworker::task]` attribute macro) around it in milestone M4.
+//! rather than in the `pgworker` library crate. The builder pattern below (`TaskList::new().task(...)`)
+//! is the whole public surface for now; an ergonomic `#[pgworker::task]` attribute macro is a
+//! possible future addition, not currently planned.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -17,8 +18,10 @@ use pgworker_types::Job;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The outcome of running a task. `Err` carries the message recorded as the job's `last_error`
-/// and triggers the exponential back-off retry; richer structured errors (e.g. distinguishing a
-/// permanent failure from a transient one) are left to milestone M4's public API.
+/// and triggers the exponential back-off retry, matching upstream exactly: graphile-worker also
+/// has no handler-side way to force a job to fail permanently without retrying (that's only
+/// available from outside the handler, via `WorkerUtils::permanently_fail_jobs` in the `pgworker`
+/// crate).
 pub type TaskResult = Result<(), String>;
 
 /// A boxed, cloneable task handler.

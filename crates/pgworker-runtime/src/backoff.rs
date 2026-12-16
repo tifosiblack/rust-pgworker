@@ -1,8 +1,8 @@
 //! Exponential back-off between job retries.
 //!
 //! Reproduces graphile-worker's documented formula exactly: `exp(least(10, attempt))` seconds (see
-//! upstream `docs/exponential-backoff.md` and `PLAN.md` §6). A table-driven test will assert this
-//! matches the documented delay table for attempts 1-24 once milestone M2 lands.
+//! upstream `docs/exponential-backoff.md` and `PLAN.md` §6). The tests below assert this matches
+//! the documented first-attempt delay and caps correctly at attempt 10.
 
 /// Returns the delay, in whole seconds, before retrying after the given attempt number (1-based).
 pub fn backoff_seconds(attempt: u32) -> f64 {
