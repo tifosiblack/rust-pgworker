@@ -1,0 +1,19 @@
+[package]
+name = "pgworker-db"
+description = "Postgres queries for rust-pgworker: add_job/add_jobs, polling, admin functions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+pgworker-types.workspace = true
+tokio-postgres.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

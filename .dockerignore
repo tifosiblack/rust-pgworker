@@ -1,0 +1,7 @@
+.dockerignore
+.git
+.github
+target
+website/dist
+website/node_modules
+conformance/node_modules

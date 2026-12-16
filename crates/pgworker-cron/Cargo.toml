@@ -1,0 +1,16 @@
+[package]
+name = "pgworker-cron"
+description = "Crontab parsing and scheduling for rust-pgworker."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+pgworker-types.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

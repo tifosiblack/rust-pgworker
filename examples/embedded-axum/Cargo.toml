@@ -1,0 +1,15 @@
+[package]
+name = "embedded-axum"
+description = "rust-pgworker example: running the worker inside an Axum web server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+pgworker.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

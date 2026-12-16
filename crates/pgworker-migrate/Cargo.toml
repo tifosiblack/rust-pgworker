@@ -1,0 +1,16 @@
+[package]
+name = "pgworker-migrate"
+description = "Embedded SQL schema migrations for rust-pgworker."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+pgworker-types.workspace = true
+tokio-postgres.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

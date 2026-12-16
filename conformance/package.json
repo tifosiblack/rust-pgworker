@@ -1,0 +1,13 @@
+{
+  "name": "rust-pgworker-conformance",
+  "private": true,
+  "type": "module",
+  "description": "Runs graphile-worker and rust-pgworker against the same fixture database and compares behaviour (PLAN.md §15).",
+  "scripts": {
+    "install-schema": "node install-schema.mjs",
+    "compare": "node compare.mjs"
+  },
+  "dependencies": {
+    "graphile-worker": "^0.16.6"
+  }
+}

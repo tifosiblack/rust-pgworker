@@ -1,0 +1,20 @@
+[package]
+name = "pgworker-runtime"
+description = "The rust-pgworker worker pool: polling, local queue, back-off, graceful shutdown."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+pgworker-types.workspace = true
+pgworker-db.workspace = true
+pgworker-cron.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

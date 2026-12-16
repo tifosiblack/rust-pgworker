@@ -1,0 +1,13 @@
+{
+  "name": "rust-pgworker-website",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Static site for rust-pgworker, built from README.md and docs/*.md.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "marked": "^18.4.1"
+  }
+}
