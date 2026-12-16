@@ -5,8 +5,50 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.1.0
+
+The first tagged release: a complete Rust reimplementation of
+[graphile-worker](https://worker.graphile.org) 0.16, conformance-tested against the real
+JavaScript implementation (see `conformance/`).
+
 ### Added
 
-- Initial workspace scaffolding: crate layout (`pgworker-types`, `pgworker-migrate`, `pgworker-db`,
-  `pgworker-cron`, `pgworker-runtime`, `pgworker`, `pgworker-cli`), CI and release workflows, the
-  documentation site generator, example crate skeletons, and the fixture database.
+- **Schema & core SQL** (`pgworker-migrate`, `pgworker-db`): 3 consolidated migrations producing a
+  schema identical to upstream's (modulo the documented `pgworker` vs. `graphile_worker` name);
+  `add_job`/`add_jobs`/`remove_job` SQL functions with full `job_key_mode` support
+  (`replace`/`preserve_run_at`/`unsafe_dedupe`), including array-payload merging.
+- **Worker runtime** (`pgworker-runtime`): `SKIP LOCKED` polling, `LISTEN`/`NOTIFY` wake-ups,
+  exponential back-off (`exp(least(attempt, 10))` seconds), graceful and forceful shutdown, a
+  stale-lock sweep for crashed workers, an optional local queue for high-throughput batched
+  claiming, and `ForbiddenFlags` (static or dynamic) for runtime job filtering.
+- **Cron** (`pgworker-cron`): crontab parsing, scheduling with backfill, and duplicate-identifier
+  validation; distributed-safe across multiple running instances.
+- **Library API & CLI** (`pgworker`, `pgworker-cli`): `run`/`run_once`/`run_migrations`,
+  `WorkerUtils` (`add_job`, `complete_jobs`, `permanently_fail_jobs`, `reschedule_jobs`,
+  `force_unlock_workers`, `cleanup`, `migrate`), task registration via `TaskList`, an events
+  channel (`WorkerEvent`) for observability, and a CLI binary with flags and a TOML config file.
+- **Admin functions & cleanup**: `complete_jobs`/`permanently_fail_jobs`/`reschedule_jobs`/
+  `force_unlock_workers` SQL functions, plus the 3-statement cleanup routine (permanently-failed
+  jobs, orphaned task identifiers, orphaned job queues) ported from upstream's raw SQL.
+- **Documentation site** (`website/`): a generated static site from this README and `docs/*.md`
+  (quickstart, configuration, tasks, cron, job-key, admin-functions, events, local-queue,
+  forbidden-flags, error-handling, migration-from-graphile-worker, deviations, benchmarks, docker),
+  published to GitHub Pages on every push to `main`.
+- **Examples**: `hello-task` (minimal), `cron-digest` (recurring jobs), `batch-debounce`
+  (job-key array-payload merging), `embedded-axum` (library usage inside a web server),
+  `admin-dashboard` (`WorkerUtils`-backed ops API), and `rate-limiting` (forbidden flags); all use
+  [`zod-rs`](https://crates.io/crates/zod-rs) to validate task payloads.
+- **Conformance harness** (`conformance/`): installs real graphile-worker and rust-pgworker's
+  schemas side by side and diffs schema, behaviour, cron scheduling, back-off, admin functions,
+  cleanup, and concurrent job claiming; runs on a daily schedule and on every tag push.
+- **Packaging & releases**: tagging `vX.Y.Z` builds binaries for Linux (x86_64/aarch64), macOS
+  (x86_64/aarch64) and Windows (x86_64) with checksums, builds and pushes a
+  `ghcr.io/tifosiblack/rust-pgworker` container image, and cuts a GitHub release from this
+  changelog.
+- 17 measured, deliberate deviations from upstream graphile-worker are documented in
+  `docs/deviations.md`; everything else matches upstream exactly, verified by the conformance
+  harness.
+
+### Project
+
+- Minimum supported Rust version: 1.89.

@@ -80,7 +80,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-The documentation site is generated from this README and `docs/*.md`:
+The documentation site is generated from this README and `docs/*.md`, published at
+[tifosiblack.github.io/rust-pgworker](https://tifosiblack.github.io/rust-pgworker/) on every push
+to `main`:
 
 ```sh
 cd website && npm install && npm run build   # writes website/dist, fails on broken internal links
