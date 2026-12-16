@@ -12,6 +12,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # This pin is a deliberate MSRV (minimum supported Rust version) check in the
+      # "Build on Rust 1.89" CI job, not an arbitrary action-version pin: the version
+      # tag *is* the Rust toolchain version installed. Bumping it via Dependabot would
+      # silently redefine the documented MSRV instead of testing against it. MSRV
+      # bumps must be a deliberate decision made alongside CHANGELOG.md/docs updates.
+      - dependency-name: "dtolnay/rust-toolchain"
 
   - package-ecosystem: docker
     directory: /
