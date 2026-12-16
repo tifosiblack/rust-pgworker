@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Changed
+
+- Conformance suite's reference implementation bumped from `graphile-worker` 0.16.6 to 0.18.1;
+  all 7 conformance checks re-verified passing against the newer version.
+
 ## 0.1.0
 
 The first tagged release: a complete Rust reimplementation of
