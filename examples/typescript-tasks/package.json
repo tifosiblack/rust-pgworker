@@ -6,6 +6,6 @@
     "start": "pgworker --crontab crontab"
   },
   "dependencies": {
-    "pgworker": "*"
+    "@tifosiblack/pgworker": "*"
   }
 }

@@ -7,7 +7,7 @@ runs your code.
 ## Set up
 
 ```sh
-npm install pgworker
+npm install @tifosiblack/pgworker
 ```
 
 This needs Node.js 22.18 or newer, or Bun. Binaries are available for Linux and macOS (x64, arm64)
@@ -17,7 +17,7 @@ Each file of the `tasks` directory is a task, named after the file:
 
 ```ts
 // tasks/send_email.ts
-import type { Task } from "pgworker";
+import type { Task } from "@tifosiblack/pgworker";
 
 const task: Task<{ to: string }> = async ({ to }, { job, addJob }) => {
   console.log(`sending an email to ${to}, attempt ${job.attempts}`);

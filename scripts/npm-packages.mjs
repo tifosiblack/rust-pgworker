@@ -3,8 +3,8 @@
 //   node scripts/npm-packages.mjs <binaries> <output>
 //
 // <binaries> has one directory per platform, named like its package (pgworker-linux-x64), holding
-// the binary. Writes a package for each of them, and `pgworker`, which depends on all of them so
-// that npm installs the one that fits. Their version is the one in Cargo.toml.
+// the binary. Writes a package for each of them, and `@tifosiblack/pgworker`, which depends on all of
+// them so that npm installs the one that fits. Their version is the one in Cargo.toml.
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceVersion } from "./release.mjs";
@@ -23,7 +23,7 @@ const { devDependencies, scripts, ...base } = JSON.parse(
 );
 
 function writePackage(manifest, readme) {
-    const directory = path.join(output, manifest.name);
+    const directory = path.join(output, path.basename(manifest.name));
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(path.join(directory, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     fs.writeFileSync(path.join(directory, "README.md"), readme);
@@ -52,7 +52,7 @@ for (const platform of PLATFORMS) {
     };
     const directory = writePackage(
         manifest,
-        `# ${name}\n\nThe ${platform} binary of [pgworker](https://www.npmjs.com/package/pgworker). Install that package instead.\n`,
+        `# ${name}\n\nThe ${platform} binary of [${base.name}](https://www.npmjs.com/package/${base.name}). Install that package instead.\n`,
     );
     fs.copyFileSync(path.join(binaries, name, file), path.join(directory, file));
     // Artifacts of GitHub Actions lose the executable bit.
@@ -67,4 +67,4 @@ const directory = writePackage(
 for (const part of base.files) {
     fs.cpSync(path.join(source, part), path.join(directory, part), { recursive: true });
 }
-console.log(`pgworker ${version} and ${PLATFORMS.length} platform packages are in ${output}`);
+console.log(`${base.name} ${version} and ${PLATFORMS.length} platform packages are in ${output}`);
