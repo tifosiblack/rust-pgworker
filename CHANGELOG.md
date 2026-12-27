@@ -5,6 +5,12 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Changed
+
+- Routine dependency maintenance: `tokio` 1.54→1.55, `thiserror` 2.0.21→2.0.24 and transitive
+  crates in `Cargo.lock`, `marked` 18.4.2→18.4.4 (documentation site), and
+  `docker/setup-qemu-action` 3→4 (release workflow).
+
 ### Documentation
 
 - Clarified in `docs/deviations.md` that `--no-prepared-statements` (for PgBouncer
