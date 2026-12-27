@@ -10,7 +10,7 @@ import path from "node:path";
 import { workspaceVersion } from "./release.mjs";
 
 // The Linux binaries are static, so they need neither glibc nor musl.
-const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"];
+const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "windows-x64"];
 
 const [binaries, output] = process.argv.slice(2);
 if (!output) throw new Error("usage: node scripts/npm-packages.mjs <binaries> <output>");
@@ -35,9 +35,10 @@ function writePackage(manifest, readme) {
 
 const optionalDependencies = {};
 for (const platform of PLATFORMS) {
-    const [os, cpu] = platform.split("-");
+    const [system, cpu] = platform.split("-");
+    const windows = system === "windows";
     const name = `pgworker-${platform}`;
-    const file = os === "win32" ? "pgworker.exe" : "pgworker";
+    const file = windows ? "pgworker.exe" : "pgworker";
     const manifest = {
         name,
         version,
@@ -45,7 +46,7 @@ for (const platform of PLATFORMS) {
         license: base.license,
         repository: base.repository,
         homepage: base.homepage,
-        os: [os],
+        os: [windows ? "win32" : system],
         cpu: [cpu],
         files: [file],
     };
