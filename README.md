@@ -62,7 +62,7 @@ limiting.
 
 ## Install
 
-- **npm.** `npm install pgworker`, to run [tasks written in TypeScript](docs/typescript.md).
+- **npm.** `npm install @tifosiblack/pgworker`, to run [tasks written in TypeScript](docs/typescript.md).
 - **Binaries.** Once releases start, download the archive for your platform from the
   [Releases](https://github.com/tifosiblack/rust-pgworker/releases) page. Linux (x86_64, arm64),
   macOS (Apple silicon, Intel) and Windows (x86_64) are published, each with a `.sha256` file.

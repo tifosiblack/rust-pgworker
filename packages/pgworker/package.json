@@ -1,5 +1,5 @@
 {
-  "name": "pgworker",
+  "name": "@tifosiblack/pgworker",
   "version": "0.0.0",
   "type": "module",
   "description": "PostgreSQL job queue with a Rust engine, running tasks written in TypeScript or JavaScript",

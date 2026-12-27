@@ -1,4 +1,4 @@
-import type { Task } from "pgworker";
+import type { Task } from "@tifosiblack/pgworker";
 
 const task: Task<{ text: string }> = async ({ text }, { job, addJob }) => {
     console.log(`chain ${text} attempt=${job.attempts} date=${job.run_at instanceof Date}`);

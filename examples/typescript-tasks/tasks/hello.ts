@@ -1,4 +1,4 @@
-import type { Task } from "pgworker";
+import type { Task } from "@tifosiblack/pgworker";
 
 const task: Task<{ name: string }> = async ({ name }, { addJob }) => {
     console.log(`Hello, ${name}!`);

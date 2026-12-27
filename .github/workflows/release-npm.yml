@@ -1,6 +1,6 @@
 name: Release npm packages
 
-# Publishes `pgworker` and one package per platform to npm, for a tag such as v0.3.0. The tag must
+# Publishes `@tifosiblack/pgworker` and one package per platform to npm, for a tag such as v0.3.0. The tag must
 # match the version in Cargo.toml. create-release.yml starts it on the tag through workflow_dispatch.
 # Running it again publishes only what is missing.
 on:
@@ -96,9 +96,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          # `pgworker` comes last, once the packages it depends on exist.
+          # The main package comes last, once the packages it depends on exist.
           for package in npm/pgworker-* npm/pgworker; do
-            name=$(basename "$package")
+            name=$(jq -r .name "$package/package.json")
             if npm view "$name@$version" version 2> /dev/null | grep -q .; then
               echo "$name@$version is already published"
             else

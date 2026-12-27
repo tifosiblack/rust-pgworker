@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Fixed
+
+- The npm package is now `@tifosiblack/pgworker`. It was announced as `pgworker` in 0.3.0 but never
+  published, because npm refused that name for being too similar to an existing package.
+
 ## 0.3.1
 
 ### Fixed

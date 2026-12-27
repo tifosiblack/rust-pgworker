@@ -1,16 +1,16 @@
-# pgworker
+# @tifosiblack/pgworker
 
 A PostgreSQL job queue: a Rust engine running tasks written in TypeScript or JavaScript, with
 Node.js (22.18 or newer) or Bun. It uses the database schema and SQL API of
 [graphile-worker](https://worker.graphile.org).
 
 ```sh
-npm install pgworker
+npm install @tifosiblack/pgworker
 ```
 
 ```ts
 // tasks/send_email.ts
-import type { Task } from "pgworker";
+import type { Task } from "@tifosiblack/pgworker";
 
 const task: Task<{ to: string }> = async ({ to }) => {
   console.log(`sending an email to ${to}`);

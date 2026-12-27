@@ -1,4 +1,4 @@
-import type { Task } from "pgworker";
+import type { Task } from "@tifosiblack/pgworker";
 
 const task: Task = async (_payload, { addJob }) => {
     // @ts-expect-error a misspelled option
