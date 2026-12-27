@@ -352,3 +352,158 @@ async fn reset_locked_at_releases_stale_locks() {
     assert_eq!(jobs_again.len(), 1, "stale lock should have been released");
     assert_eq!(jobs_again[0].id, job_id);
 }
+
+#[tokio::test]
+#[ignore = "known bug: failing a job without a replacement payload overwrites its payload with null"]
+async fn fail_jobs_keeps_the_payload_when_no_replacement_is_given() {
+    let Some((client, schema)) = test_schema("fail_keeps_payload").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let job = pgworker_db::add_job(
+        &client,
+        &schema,
+        &JobSpec {
+            payload: json!({"to": "a@example.com"}),
+            ..JobSpec::new("send_email")
+        },
+    )
+    .await
+    .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    pgworker_db::fetch_jobs(&client, &schema, "worker-1", &ids, 1, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+
+    pgworker_db::fail_jobs(
+        &client,
+        &schema,
+        "worker-1",
+        &[FailedJobSpec {
+            job_id: job.id,
+            attempts: 1,
+            message: "boom".to_string(),
+            replacement_payload: None,
+        }],
+    )
+    .await
+    .expect("fail_jobs should succeed");
+
+    let payload: serde_json::Value = client
+        .query_one(
+            &format!("select payload from \"{schema}\"._private_jobs where id = $1"),
+            &[&job.id],
+        )
+        .await
+        .expect("query should succeed")
+        .get(0);
+    assert_eq!(payload, json!({"to": "a@example.com"}));
+}
+
+#[tokio::test]
+async fn register_tasks_rejects_an_empty_list() {
+    let Some((client, schema)) = test_schema("register_empty").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let err = pgworker_db::register_tasks(&client, &schema, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, pgworker_types::WorkerError::Config(_)));
+}
+
+#[tokio::test]
+async fn releasing_a_job_requires_holding_its_lock() {
+    let Some((client, schema)) = test_schema("foreign_lock").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let job = pgworker_db::add_job(&client, &schema, &JobSpec::new("send_email"))
+        .await
+        .expect("add_job should succeed");
+    let ids = task_ids(&client, &schema, &["send_email"]).await;
+    pgworker_db::fetch_jobs(&client, &schema, "owner", &ids, 1, &[])
+        .await
+        .expect("fetch_jobs should succeed");
+
+    pgworker_db::return_jobs(&client, &schema, "intruder", &[job.id])
+        .await
+        .expect("return_jobs should succeed");
+    let fail = |attempts| FailedJobSpec {
+        job_id: job.id,
+        attempts,
+        message: "boom".to_string(),
+        replacement_payload: None,
+    };
+    pgworker_db::fail_jobs(&client, &schema, "intruder", &[fail(1)])
+        .await
+        .expect("fail_jobs should succeed");
+    // The right worker, but an attempt that is no longer the current one.
+    pgworker_db::fail_jobs(&client, &schema, "owner", &[fail(7)])
+        .await
+        .expect("fail_jobs should succeed");
+
+    let row = client
+        .query_one(
+            &format!("select locked_by, attempts, last_error from \"{schema}\".jobs"),
+            &[],
+        )
+        .await
+        .expect("query should succeed");
+    assert_eq!(row.get::<_, Option<String>>(0).as_deref(), Some("owner"));
+    assert_eq!(row.get::<_, i16>(1), 1);
+    assert_eq!(row.get::<_, Option<String>>(2), None);
+}
+
+#[tokio::test]
+async fn empty_batches_are_no_ops_and_missing_schemas_are_errors() {
+    let Some((client, _schema)) = test_schema("missing").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let missing = "pgworker_test_does_not_exist";
+
+    // An empty batch returns before touching the database, so even a missing schema is fine.
+    pgworker_db::batch_complete_jobs(&client, missing, "w", &[])
+        .await
+        .expect("empty batch should be a no-op");
+    pgworker_db::fail_jobs(&client, missing, "w", &[])
+        .await
+        .expect("empty batch should be a no-op");
+    pgworker_db::return_jobs(&client, missing, "w", &[])
+        .await
+        .expect("empty batch should be a no-op");
+
+    let failed = FailedJobSpec {
+        job_id: 1,
+        attempts: 1,
+        message: "boom".to_string(),
+        replacement_payload: None,
+    };
+    let errors = [
+        pgworker_db::register_tasks(&client, missing, &["t".to_string()])
+            .await
+            .err(),
+        pgworker_db::fetch_jobs(&client, missing, "w", &[1], 1, &[])
+            .await
+            .err(),
+        pgworker_db::batch_complete_jobs(&client, missing, "w", &[1])
+            .await
+            .err(),
+        pgworker_db::fail_jobs(&client, missing, "w", &[failed])
+            .await
+            .err(),
+        pgworker_db::return_jobs(&client, missing, "w", &[1])
+            .await
+            .err(),
+        pgworker_db::reset_locked_at(&client, missing).await.err(),
+    ];
+    for (idx, error) in errors.iter().enumerate() {
+        assert!(
+            matches!(error, Some(pgworker_types::WorkerError::Database(_))),
+            "call {idx}: {error:?}"
+        );
+    }
+}

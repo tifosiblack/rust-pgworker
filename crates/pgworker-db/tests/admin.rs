@@ -337,3 +337,61 @@ async fn cleanup_delete_permafailed_jobs_removes_only_unlocked_permafailed_jobs(
 fn cleanup_task_parse_rejects_unknown_values() {
     assert!(CleanupTask::parse("not-a-real-task").is_err());
 }
+
+#[tokio::test]
+async fn empty_batches_are_no_ops_and_missing_schemas_are_errors() {
+    let Some((client, _schema)) = test_schema("missing").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let missing = "pgworker_test_does_not_exist";
+    let options = RescheduleOptions::default();
+
+    // An empty batch returns before touching the database, so even a missing schema is fine.
+    let empty = [
+        pgworker_db::complete_jobs(&client, missing, &[]).await,
+        pgworker_db::permanently_fail_jobs(&client, missing, &[], None).await,
+        pgworker_db::reschedule_jobs(&client, missing, &[], &options).await,
+    ];
+    for result in empty {
+        assert_eq!(result.expect("empty batch should be a no-op"), []);
+    }
+    pgworker_db::force_unlock_workers(&client, missing, &[])
+        .await
+        .expect("empty batch should be a no-op");
+    pgworker_db::cleanup(&client, missing, &[], &[])
+        .await
+        .expect("no cleanup task should be a no-op");
+
+    let mut errors = vec![
+        pgworker_db::complete_jobs(&client, missing, &[1])
+            .await
+            .err(),
+        pgworker_db::permanently_fail_jobs(&client, missing, &[1], None)
+            .await
+            .err(),
+        pgworker_db::reschedule_jobs(&client, missing, &[1], &options)
+            .await
+            .err(),
+        pgworker_db::force_unlock_workers(&client, missing, &["w".to_string()])
+            .await
+            .err(),
+    ];
+    for task in [
+        CleanupTask::GcJobQueues,
+        CleanupTask::GcTaskIdentifiers,
+        CleanupTask::DeletePermafailedJobs,
+    ] {
+        errors.push(
+            pgworker_db::cleanup(&client, missing, &[task], &[])
+                .await
+                .err(),
+        );
+    }
+    for (idx, error) in errors.iter().enumerate() {
+        assert!(
+            matches!(error, Some(pgworker_types::WorkerError::Database(_))),
+            "call {idx}: {error:?}"
+        );
+    }
+}

@@ -117,6 +117,35 @@ mod tests {
     }
 
     #[test]
+    fn assembled_pg_vars_have_defaults_and_optional_credentials() {
+        let lookup = env(&[("PGDATABASE", "mydb")]);
+        let result = resolve_connection_string(None, None, &lookup);
+        assert_eq!(result.as_deref(), Some("postgres://localhost:5432/mydb"));
+
+        let lookup = env(&[("PGDATABASE", "mydb"), ("PGUSER", "alice")]);
+        let result = resolve_connection_string(None, None, &lookup);
+        assert_eq!(
+            result.as_deref(),
+            Some("postgres://alice@localhost:5432/mydb")
+        );
+    }
+
+    #[test]
+    #[ignore = "known bug: PGUSER/PGPASSWORD are not percent-encoded"]
+    fn assembled_pg_credentials_are_percent_encoded() {
+        let lookup = env(&[
+            ("PGDATABASE", "mydb"),
+            ("PGUSER", "alice"),
+            ("PGPASSWORD", "p@ss"),
+        ]);
+        let result = resolve_connection_string(None, None, &lookup);
+        assert_eq!(
+            result.as_deref(),
+            Some("postgres://alice:p%40ss@localhost:5432/mydb")
+        );
+    }
+
+    #[test]
     fn no_source_returns_none() {
         let lookup = env(&[]);
         assert_eq!(resolve_connection_string(None, None, &lookup), None);
