@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.3.0
+
 ### Added
 
 - Tasks can be written in TypeScript or JavaScript: the CLI runs the files of a `tasks` directory
