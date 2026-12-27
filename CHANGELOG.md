@@ -5,6 +5,19 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Added
+
+- Tasks can be written in TypeScript or JavaScript: the CLI runs the files of a `tasks` directory
+  with Node.js or Bun. See the
+  [guide](https://tifosiblack.github.io/rust-pgworker/typescript.html), and the new
+  `--task-directory` and `--runtime` options.
+- The CLI is published on npm as `pgworker`, with the types for writing tasks.
+
+### Changed
+
+- `pgworker --cleanup GC_TASK_IDENTIFIERS` keeps the identifiers of the task directory, if there is
+  one.
+
 ## 0.2.0
 
 ### Fixed

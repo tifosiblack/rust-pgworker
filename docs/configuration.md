@@ -19,6 +19,8 @@ with a single flat file — there is no plugin system to configure.
 | `--poll-interval` | `--poll-interval` | Milliseconds between polls for due/future jobs |
 | `-C, --config` | `-C, --config` | Path to a TOML config file |
 | `--cleanup` | `--cleanup` | Comma-separated cleanup tasks, see [Admin functions](admin-functions.md) |
+| `--task-directory` | `worker.taskDirectory` | Directory of the [TypeScript tasks](typescript.md) to run (default `tasks`, if it exists) |
+| `--runtime` | | What runs them: `node` (default), `bun` or a path. Also read from `PGWORKER_RUNTIME` |
 
 ## Config file
 
@@ -30,6 +32,8 @@ jobs = 4
 max_pool_size = 10
 poll_interval = 2000
 crontab = "crontab"
+task_directory = "tasks"
+runtime = "node"
 ```
 
 Every field is optional and mirrors a CLI flag by name (`jobs` ↔ `-j/--jobs`, `poll_interval` is

@@ -16,6 +16,7 @@ const DOC_ORDER = [
   "quickstart",
   "configuration",
   "tasks",
+  "typescript",
   "cron",
   "job-key",
   "admin-functions",

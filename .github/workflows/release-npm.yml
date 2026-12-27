@@ -1,0 +1,107 @@
+name: Release npm packages
+
+# Publishes `pgworker` and one package per platform to npm, for a tag such as v0.3.0. The tag must
+# match the version in Cargo.toml. create-release.yml starts it on the tag through workflow_dispatch.
+# Running it again publishes only what is missing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    name: Check tag against Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with the workspace version
+        run: |
+          version=$(awk '/^\[workspace.package\]/{s=1;next} /^\[/{s=0} s && /^version/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+  binaries:
+    name: Binary (${{ matrix.package }})
+    needs: check-version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Static, to run on any distribution.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            package: pgworker-linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            package: pgworker-linux-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            package: pgworker-darwin-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            package: pgworker-darwin-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            package: pgworker-win32-x64
+    env:
+      BINARY: target/${{ matrix.target }}/release/pgworker${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p pgworker-cli --target ${{ matrix.target }}
+      - name: Check that it runs
+        shell: bash
+        run: '"$BINARY" --version'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.package }}
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # for the provenance statement
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pgworker-*
+          path: binaries
+      - name: Assemble the packages
+        run: node scripts/npm-packages.mjs binaries npm
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # `pgworker` comes last, once the packages it depends on exist.
+          for package in npm/pgworker-* npm/pgworker; do
+            name=$(basename "$package")
+            if npm view "$name@$version" version 2> /dev/null | grep -q .; then
+              echo "$name@$version is already published"
+            else
+              npm publish "./$package" --provenance --access public
+            fi
+          done

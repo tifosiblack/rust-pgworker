@@ -23,6 +23,9 @@ tag) via the release workflow; see `.github/workflows/release.yml`. Images are m
 (`linux/amd64` and `linux/arm64`), so `docker pull`/`docker run` picks the right variant
 automatically on both platforms.
 
+The image has no JavaScript runtime. For [TypeScript tasks](typescript.md#in-production), build your
+own from a Node.js or Bun image.
+
 ## Local development
 
 `docker-compose.yml` starts a PostgreSQL 16 instance on port `55450` with `fixtures/schema.sql`

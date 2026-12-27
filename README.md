@@ -18,6 +18,7 @@ Postgres-backed application.
 - Administrative functions for building an ops UI: complete, permanently fail, reschedule, force
   unlock, and cleanup.
 - Usable as a library (embed the worker in a Rust service) or as a standalone CLI binary.
+- Tasks in Rust, or in [TypeScript](docs/typescript.md) with Node.js or Bun.
 
 ## Status
 
@@ -33,6 +34,7 @@ and what runs — each crate under `crates/` currently compiles but most functio
 | [Quickstart](docs/quickstart.md) | running a worker against a database |
 | [Configuration](docs/configuration.md) | CLI flags, config file, and library options |
 | [Task executors](docs/tasks.md) | registering task handlers (and how this differs from graphile-worker) |
+| [TypeScript tasks](docs/typescript.md) | writing tasks in TypeScript or JavaScript, with the npm package |
 | [Recurring tasks (crontab)](docs/cron.md) | scheduling jobs on a cron-like schedule |
 | [Job key](docs/job-key.md) | replacing, debouncing, throttling and deduplicating jobs |
 | [Admin functions](docs/admin-functions.md) | building an operations UI |
@@ -60,6 +62,7 @@ limiting.
 
 ## Install
 
+- **npm.** `npm install pgworker`, to run [tasks written in TypeScript](docs/typescript.md).
 - **Binaries.** Once releases start, download the archive for your platform from the
   [Releases](https://github.com/tifosiblack/rust-pgworker/releases) page. Linux (x86_64, arm64),
   macOS (Apple silicon, Intel) and Windows (x86_64) are published, each with a `.sha256` file.

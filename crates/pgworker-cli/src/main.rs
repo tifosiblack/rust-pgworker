@@ -1,21 +1,21 @@
 //! The `pgworker` CLI binary.
 //!
 //! Flags mirror graphile-worker's CLI 1:1 where practical (see `PLAN.md` §9 and upstream
-//! `docs/cli/run.md`). Task registration via `--task-directory`-style dynamic loading is not
-//! possible in compiled Rust (see `PLAN.md` §8), so the CLI is primarily useful for
-//! `--schema-only`, `--cleanup` and running a statically-linked worker binary built with
-//! application-specific tasks baked in via the `pgworker` library crate: this binary runs with
-//! an empty [`pgworker::TaskList`], so a plain `pgworker` invocation (no `--schema-only`/
-//! `--cleanup`) will start up but immediately reject itself with "no runnable tasks" — that's
-//! expected; build your own binary against the `pgworker` library crate to run real jobs.
+//! `docs/cli/run.md`). The tasks come from a directory of TypeScript or JavaScript files, run by
+//! Node.js or Bun (see [`task_host`]). Tasks written in Rust cannot be loaded at runtime: build your
+//! own binary against the `pgworker` library crate for those.
 
 mod config;
+mod task_host;
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use config::{FileConfig, parse_config_file, resolve_connection_string};
-use pgworker::{TaskList, WorkerOptions};
+use pgworker::{CleanupTask, TaskList, WorkerOptions, WorkerUtils};
+use task_host::TaskHost;
 
 /// A PostgreSQL-backed job queue, compatible with graphile-worker's schema and SQL API.
 #[derive(Parser, Debug)]
@@ -62,7 +62,19 @@ struct Cli {
     /// DELETE_PERMAFAILED_JOBS.
     #[arg(long = "cleanup")]
     cleanup: Option<String>,
+
+    /// Directory of the TypeScript or JavaScript tasks to run. Defaults to `tasks` if it exists.
+    #[arg(long = "task-directory")]
+    task_directory: Option<String>,
+
+    /// What runs the task directory: `node`, `bun`, or the path of either. Falls back to the config
+    /// file, then PGWORKER_RUNTIME, then `node`.
+    #[arg(long = "runtime")]
+    runtime: Option<String>,
 }
+
+/// The task directory used when none is configured, like graphile-worker's.
+const DEFAULT_TASK_DIRECTORY: &str = "tasks";
 
 fn std_env_lookup(key: &str) -> Option<String> {
     std::env::var(key).ok()
@@ -104,21 +116,55 @@ async fn run(cli: Cli) -> Result<(), String> {
             .to_string()
     })?;
 
-    if let Some(targets) = &cli.cleanup {
-        let schema = cli
-            .schema
-            .clone()
-            .or(file_config.schema.clone())
-            .unwrap_or_else(|| pgworker_types::DEFAULT_SCHEMA.to_string());
-        return cleanup(&connection_string, &schema, targets).await;
-    }
-
     let schema = cli
         .schema
         .or(file_config.schema)
         .unwrap_or_else(|| pgworker_types::DEFAULT_SCHEMA.to_string());
+    let task_directory = cli
+        .task_directory
+        .or(file_config.task_directory)
+        .map(PathBuf::from)
+        .or_else(|| {
+            let default = Path::new(DEFAULT_TASK_DIRECTORY);
+            default.is_dir().then(|| default.to_path_buf())
+        });
+    let runtime = cli
+        .runtime
+        .or(file_config.runtime)
+        .or_else(|| std_env_lookup("PGWORKER_RUNTIME"))
+        .unwrap_or_else(|| "node".to_string());
+    let start_host = async || -> Result<Option<Arc<TaskHost>>, String> {
+        let Some(directory) = &task_directory else {
+            return Ok(None);
+        };
+        let utils = WorkerUtils::connect(&connection_string, &schema)
+            .await
+            .map_err(|e| e.to_string())?;
+        TaskHost::start(runtime.clone(), directory, utils)
+            .await
+            .map(Some)
+    };
 
-    let mut options = WorkerOptions::new(connection_string, TaskList::new()).schema(schema);
+    if let Some(targets) = &cli.cleanup {
+        let targets = parse_cleanup_targets(targets)?;
+        // The identifiers this deployment still needs are those of its task directory.
+        let mut keep = Vec::new();
+        if targets.contains(&CleanupTask::GcTaskIdentifiers)
+            && let Some(host) = start_host().await?
+        {
+            host.stop().await;
+            keep = host.identifiers().to_vec();
+        }
+        let utils = WorkerUtils::connect(&connection_string, &schema)
+            .await
+            .map_err(|e| e.to_string())?;
+        return utils
+            .cleanup(&targets, &keep)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let mut options = WorkerOptions::new(&connection_string, TaskList::new()).schema(&schema);
     if let Some(jobs) = cli.jobs.or(file_config.jobs) {
         options = options.concurrency(jobs);
     }
@@ -142,30 +188,33 @@ async fn run(cli: Cli) -> Result<(), String> {
         options = options.crontab(contents);
     }
 
-    if cli.once {
-        pgworker::run_once(options).await.map_err(|e| e.to_string())
+    let Some(host) = start_host().await? else {
+        return Err(format!(
+            "no runnable tasks: create a '{DEFAULT_TASK_DIRECTORY}' directory or pass --task-directory"
+        ));
+    };
+    options.tasks = host.task_list();
+    let result = work(options, cli.once).await;
+    host.stop().await;
+    result.map_err(|e| e.to_string())
+}
+
+async fn work(options: WorkerOptions, once: bool) -> Result<(), pgworker::WorkerError> {
+    if once {
+        pgworker::run_once(options).await
     } else {
-        let runner = pgworker::run(options).await.map_err(|e| e.to_string())?;
-        runner.wait().await;
+        pgworker::run(options).await?.wait().await;
         Ok(())
     }
 }
 
-/// Parses `--cleanup`'s comma-separated task list, connects, runs them, then exits. This
-/// binary has no dynamic task-directory loading (see the module doc comment), so there is no
-/// "tasks this deploy still needs" list to pass as `task_identifiers_to_keep` — every currently
-/// unused task identifier is eligible for `GC_TASK_IDENTIFIERS`.
-async fn cleanup(connection_string: &str, schema: &str, targets: &str) -> Result<(), String> {
-    let tasks: Vec<pgworker::CleanupTask> = targets
+/// Parses `--cleanup`'s comma-separated list.
+fn parse_cleanup_targets(targets: &str) -> Result<Vec<CleanupTask>, String> {
+    targets
         .split(',')
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(pgworker::CleanupTask::parse)
+        .map(CleanupTask::parse)
         .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-
-    let utils = pgworker::WorkerUtils::connect(connection_string, schema)
-        .await
-        .map_err(|e| e.to_string())?;
-    utils.cleanup(&tasks, &[]).await.map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
 }

@@ -5,3 +5,4 @@ target
 website/dist
 website/node_modules
 conformance/node_modules
+packages/pgworker/node_modules
