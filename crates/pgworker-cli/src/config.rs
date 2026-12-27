@@ -15,6 +15,8 @@ pub struct FileConfig {
     pub max_pool_size: Option<u32>,
     pub poll_interval: Option<u64>,
     pub crontab: Option<String>,
+    pub task_directory: Option<String>,
+    pub runtime: Option<String>,
 }
 
 pub fn parse_config_file(contents: &str) -> Result<FileConfig, String> {

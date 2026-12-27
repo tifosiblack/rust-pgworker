@@ -5,6 +5,9 @@ A **job** is a request to do some work, queued via SQL `pgworker.add_job()` or t
 identifier** such as `send_email`. A **task executor** is the function that runs when a job with
 that identifier is claimed.
 
+To write tasks in TypeScript or JavaScript instead of Rust, see [TypeScript tasks](typescript.md).
+The rest of this page is about Rust.
+
 ## The biggest deviation from graphile-worker
 
 graphile-worker discovers tasks by scanning a `tasks/` directory and dynamically `import()`-ing
@@ -28,12 +31,11 @@ let tasks = TaskList::new()
 This means:
 
 - Adding a task is a code change and a rebuild, not dropping a file into a directory.
-- There is no equivalent of loading `.ts` files at runtime; everything is compiled.
 - Executable (shell script) task files, an experimental graphile-worker feature, are out of scope
   (see `PLAN.md`'s non-goals).
 
 If you are migrating from graphile-worker, see [Migrating from graphile-worker](migration.md) for a
-mapping from `tasks/*.js` files to `TaskList` entries.
+mapping from `tasks/*.js` files to `TaskList` entries, or how to keep them.
 
 ## Task executor signature
 

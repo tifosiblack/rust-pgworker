@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "types": [],
+    "lib": ["esnext", "dom"],
+    "paths": { "pgworker": ["../src/index.d.ts"] }
+  },
+  "include": ["tasks", "../../../examples/typescript-tasks/tasks"]
+}

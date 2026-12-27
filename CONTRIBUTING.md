@@ -23,6 +23,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+The TypeScript tasks have their own tests, which need `DATABASE_URL`, `psql`, Node.js 22.18 or newer
+and Bun:
+
+```sh
+cargo build -p pgworker-cli
+cd packages/pgworker && npm ci && npm run typecheck && npm test
+```
+
 One more check applies when you touch `README.md`, `docs/`, or `website/`:
 
 ```sh
@@ -50,11 +58,12 @@ Maintainers release from GitHub: **Actions > Create release > Run workflow**, on
    entry, from 1.0.0 on). Choose a bump or type a version to override it;
 3. moves those entries under the new version, bumps the crates, and pushes the commit and the tag
    `vX.Y.Z`;
-4. starts the workflows that publish the binaries, the container image and the GitHub release, and
-   that run the conformance suite.
+4. starts the workflows that publish the binaries, the container image, the GitHub release and the
+   npm packages, and that run the conformance suite.
 
-Tick *dry run* to see only the version and the notes. If a workflow does not start, run *Release* or
-*Conformance* by hand on the tag.
+Tick *dry run* to see only the version and the notes. If a workflow does not start, run *Release*,
+*Release npm packages* or *Conformance* by hand on the tag. Publishing to npm needs the `NPM_TOKEN`
+secret.
 
 To release by hand, run `node scripts/release.mjs [auto|patch|minor|major|X.Y.Z]`, commit the result,
 and push a matching `vX.Y.Z` tag.

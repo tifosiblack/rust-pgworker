@@ -1,0 +1,34 @@
+{
+  "name": "pgworker",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "PostgreSQL job queue with a Rust engine, running tasks written in TypeScript or JavaScript",
+  "keywords": ["postgres", "postgresql", "job-queue", "worker", "cron", "typescript"],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tifosiblack/rust-pgworker.git",
+    "directory": "packages/pgworker"
+  },
+  "homepage": "https://tifosiblack.github.io/rust-pgworker/typescript.html",
+  "bin": {
+    "pgworker": "bin/pgworker.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": ["bin", "src"],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc -p test"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  }
+}

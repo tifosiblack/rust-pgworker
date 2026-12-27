@@ -107,10 +107,9 @@ utils
 Tasks always run in this fixed, safe order regardless of the order they're listed in (permafailed
 jobs are deleted first, since that can make more task identifiers/queues eligible for GC).
 
-The CLI's `--cleanup` always passes an empty keep-list for `GC_TASK_IDENTIFIERS`, since the
-`pgworker` binary has no dynamic task directory to derive one from (see
-[Deviations from graphile-worker](deviations.md)); call [`WorkerUtils::cleanup`] directly if you
-need to protect specific identifiers.
+For `GC_TASK_IDENTIFIERS`, the CLI's `--cleanup` keeps the identifiers of the
+[task directory](typescript.md), if there is one. If your tasks are in Rust, call
+[`WorkerUtils::cleanup`] directly to protect specific identifiers.
 
 Every example above assumes a `utils: WorkerUtils` connected with [`WorkerUtils::connect`]; see
 the runnable [`admin-dashboard`](https://github.com/tifosiblack/rust-pgworker/tree/main/examples/admin-dashboard)

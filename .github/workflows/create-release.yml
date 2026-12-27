@@ -79,4 +79,5 @@ jobs:
           VERSION: ${{ steps.prepare.outputs.version }}
         run: |
           gh workflow run release.yml --ref "v$VERSION"
+          gh workflow run release-npm.yml --ref "v$VERSION"
           gh workflow run conformance.yml --ref "v$VERSION"

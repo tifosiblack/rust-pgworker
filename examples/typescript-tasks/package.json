@@ -1,0 +1,11 @@
+{
+  "name": "typescript-tasks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "pgworker --crontab crontab"
+  },
+  "dependencies": {
+    "pgworker": "*"
+  }
+}

@@ -1,0 +1,2 @@
+# Every minute.
+* * * * * hello {"name": "cron"}
