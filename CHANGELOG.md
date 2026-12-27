@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Fixed
+
+- The npm package `pgworker` could not be published with 0.3.0, because npm refused the name of its
+  Windows package. That one is now `pgworker-windows-x64`.
+
 ## 0.3.0
 
 ### Added

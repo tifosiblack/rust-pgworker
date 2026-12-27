@@ -5,8 +5,10 @@ export function binaryPath() {
     if (process.env.PGWORKER_BIN) return process.env.PGWORKER_BIN;
 
     const { platform, arch } = process;
-    const name = `pgworker-${platform}-${arch}`;
-    const file = platform === "win32" ? "pgworker.exe" : "pgworker";
+    const windows = platform === "win32";
+    // Not "win32": npm's spam detection refuses the name pgworker-win32-x64.
+    const name = `pgworker-${windows ? "windows" : platform}-${arch}`;
+    const file = windows ? "pgworker.exe" : "pgworker";
     try {
         return createRequire(import.meta.url).resolve(`${name}/${file}`);
     } catch {
