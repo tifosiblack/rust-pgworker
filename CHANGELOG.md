@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.3.1
+
 ### Fixed
 
 - The npm package `pgworker` could not be published with 0.3.0, because npm refused the name of its
