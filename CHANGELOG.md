@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Security
+
+- The npm packages are published with trusted publishing: a short-lived credential, tied to the
+  release workflow, replaces the long-lived token.
+
 ## 0.3.2
 
 ### Fixed
