@@ -23,6 +23,9 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
   `/` works. If you had encoded these values yourself as a workaround, set the plain ones again.
 - A `?fill=` duration too long to represent is rejected instead of overflowing, and a very long one
   no longer slows down startup.
+- `Runner::wait` now shuts down gracefully on `SIGTERM` too, as documented. `docker stop` or a
+  Kubernetes rollout used to leave running jobs locked for up to 4 hours. A second signal returns
+  them to the queue at once instead of waiting for the graceful-shutdown timeout.
 
 ### Changed
 

@@ -99,7 +99,7 @@ the lifecycle events it emits.
 ## Entry points
 
 - `pgworker::run(options)` — starts the worker pool (and cron scheduler, if `options.crontab` is
-  set) and returns a `Runner` immediately; call `.wait()` to block until Ctrl-C, or `.stop()` to
+  set) and returns a `Runner` immediately; call `.wait()` to block until Ctrl-C or `SIGTERM`, or `.stop()` to
   shut down explicitly. Equivalent to upstream's `run()`.
 - `pgworker::run_once(options)` — drains every currently-available job, then returns. Equivalent
   to upstream's `runOnce()`.

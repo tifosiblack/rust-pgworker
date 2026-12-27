@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let options = WorkerOptions::new("postgres:///my_db", tasks);
     let runner = pgworker::run(options).await?;
-    runner.wait().await; // blocks until Ctrl-C, then shuts down gracefully
+    runner.wait().await; // blocks until Ctrl-C or SIGTERM, then shuts down gracefully
     Ok(())
 }
 ```

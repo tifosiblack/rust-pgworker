@@ -51,24 +51,80 @@ impl Runner {
 
     /// Stops claiming new jobs, waits for in-flight jobs (up to the configured graceful-shutdown
     /// timeout) and for the cron loop (if any) to notice and exit, then returns.
-    pub async fn stop(mut self) {
+    pub async fn stop(self) {
+        self.stop_unless(std::future::pending()).await;
+    }
+
+    /// [`Runner::stop`], cut short by a forceful shutdown if `escalate` completes first.
+    async fn stop_unless(mut self, escalate: impl Future<Output = ()>) {
         if let Some(cron) = self.cron.take() {
             let _ = cron.shutdown_tx.send(true);
             let _ = cron.join.await;
         }
         if let Some(pool) = self.pool.take() {
-            pool.graceful_shutdown().await;
+            pool.graceful_shutdown_unless(escalate).await;
         }
     }
 
-    /// Blocks until Ctrl-C (SIGINT) is received, then performs a graceful [`Runner::stop`].
+    /// Blocks until the process is asked to exit, by Ctrl-C (SIGINT) or, on Unix, SIGTERM (what
+    /// `docker stop`, Kubernetes and systemd send), then performs a graceful [`Runner::stop`]. A
+    /// second signal cuts that short: in-flight jobs are returned to the queue uncounted.
+    ///
     /// Equivalent to graphile-worker's `runner.promise` in the common "run until the process is
     /// asked to exit" usage pattern.
     pub async fn wait(self) {
-        if tokio::signal::ctrl_c().await.is_err() {
-            tracing::warn!("failed to listen for ctrl-c; stopping immediately");
+        match ShutdownSignals::listen() {
+            Ok(mut signals) => {
+                signals.recv().await;
+                self.stop_unless(signals.recv()).await;
+            }
+            Err(e) => {
+                tracing::warn!("failed to listen for shutdown signals: {e}; stopping immediately");
+                self.stop().await;
+            }
         }
-        self.stop().await;
+    }
+}
+
+/// The signals asking the process to exit. Listening starts in [`ShutdownSignals::listen`] and
+/// lasts across calls to [`ShutdownSignals::recv`], so no signal is missed between two of them.
+struct ShutdownSignals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+impl ShutdownSignals {
+    #[cfg(unix)]
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    #[cfg(windows)]
+    fn listen() -> std::io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+        })
+    }
+
+    #[cfg(unix)]
+    async fn recv(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+    }
+
+    #[cfg(windows)]
+    async fn recv(&mut self) {
+        self.ctrl_c.recv().await;
     }
 }
 
