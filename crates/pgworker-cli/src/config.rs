@@ -47,22 +47,36 @@ pub fn resolve_connection_string(
 
 /// Assembles a `postgres://` connection string from the standard libpq `PG*` environment
 /// variables, the same ones graphile-worker's CLI falls back to. Requires at least `PGDATABASE`
-/// to be set; otherwise there's nothing sensible to assemble.
+/// to be set; otherwise there's nothing sensible to assemble. These variables hold plain text, so
+/// whatever is special in a URL gets percent-encoded.
 fn assemble_from_pg_env(env_lookup: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let dbname = env_lookup("PGDATABASE")?;
     let host = env_lookup("PGHOST").unwrap_or_else(|| "localhost".to_string());
     let port = env_lookup("PGPORT").unwrap_or_else(|| "5432".to_string());
     let mut conn = String::from("postgres://");
     if let Some(user) = env_lookup("PGUSER") {
-        conn.push_str(&user);
+        conn.push_str(&percent_encode(&user));
         if let Some(password) = env_lookup("PGPASSWORD") {
             conn.push(':');
-            conn.push_str(&password);
+            conn.push_str(&percent_encode(&password));
         }
         conn.push('@');
     }
-    conn.push_str(&format!("{host}:{port}/{dbname}"));
+    conn.push_str(&format!("{host}:{port}/{}", percent_encode(&dbname)));
     Some(conn)
+}
+
+/// Percent-encodes everything but RFC 3986's unreserved characters.
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -131,17 +145,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known bug: PGUSER/PGPASSWORD are not percent-encoded"]
-    fn assembled_pg_credentials_are_percent_encoded() {
+    fn assembled_pg_vars_are_percent_encoded() {
         let lookup = env(&[
-            ("PGDATABASE", "mydb"),
-            ("PGUSER", "alice"),
-            ("PGPASSWORD", "p@ss"),
+            ("PGDATABASE", "my db"),
+            ("PGUSER", "alice@corp"),
+            ("PGPASSWORD", "p@s/s:%41é"),
         ]);
         let result = resolve_connection_string(None, None, &lookup);
         assert_eq!(
             result.as_deref(),
-            Some("postgres://alice:p%40ss@localhost:5432/mydb")
+            Some("postgres://alice%40corp:p%40s%2Fs%3A%2541%C3%A9@localhost:5432/my%20db")
         );
     }
 

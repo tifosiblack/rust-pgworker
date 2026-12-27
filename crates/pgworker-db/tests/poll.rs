@@ -354,7 +354,6 @@ async fn reset_locked_at_releases_stale_locks() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: failing a job without a replacement payload overwrites its payload with null"]
 async fn fail_jobs_keeps_the_payload_when_no_replacement_is_given() {
     let Some((client, schema)) = test_schema("fail_keeps_payload").await else {
         eprintln!("DATABASE_URL not set, skipping");

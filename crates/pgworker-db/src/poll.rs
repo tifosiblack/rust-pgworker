@@ -243,12 +243,17 @@ pub async fn fail_jobs(
         specs
             .iter()
             .map(|s| {
-                serde_json::json!({
+                let mut spec = serde_json::json!({
                     "jobId": s.job_id,
                     "attempts": s.attempts,
                     "message": s.message,
-                    "payload": s.replacement_payload,
-                })
+                });
+                // Left out rather than sent as `null`: the query's `coalesce` only falls back to
+                // the current payload when the key is missing (a JSON `null` is not an SQL one).
+                if let Some(payload) = &s.replacement_payload {
+                    spec["payload"] = payload.clone();
+                }
+                spec
             })
             .collect::<Vec<_>>(),
     )

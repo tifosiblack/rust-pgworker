@@ -23,8 +23,8 @@ pub enum WorkerEvent {
         job_id: i64,
         error: String,
     },
-    /// An in-flight job was aborted and returned to the queue uncounted, because forceful
-    /// shutdown began before it finished.
+    /// A claimed job was returned to the queue uncounted at shutdown: either forceful shutdown
+    /// interrupted it, or it was still waiting in the local queue.
     JobReturned {
         job_id: i64,
     },

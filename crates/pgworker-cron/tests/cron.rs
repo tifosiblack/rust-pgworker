@@ -335,3 +335,29 @@ async fn cron_runner_stops_while_waiting_to_retry() {
     .await
     .expect("a failing runner should still stop promptly");
 }
+
+#[tokio::test]
+async fn a_very_long_backfill_only_covers_the_time_since_the_last_run() {
+    let Some((client, _config, schema)) = test_schema("backfill_long").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let now: DateTime<Utc> = "2024-01-01T09:00:30Z".parse().unwrap();
+    client
+        .execute(
+            &format!(
+                "insert into \"{schema}\"._private_known_crontabs (identifier, known_since, last_execution)
+                 values ('t', $1, $1)"
+            ),
+            &[&(now - Duration::minutes(3))],
+        )
+        .await
+        .expect("failed to seed known_crontabs");
+
+    // Reaches back before the earliest date chrono can represent.
+    let items = parse_crontab("* * * * * t ?fill=99999999w\n").unwrap();
+    register_and_backfill(&client, &schema, &items, now)
+        .await
+        .expect("backfill failed");
+    assert_eq!(job_count_for_task(&client, &schema, "t").await, 3);
+}

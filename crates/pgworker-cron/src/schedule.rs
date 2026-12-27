@@ -258,11 +258,16 @@ pub async fn register_and_backfill(
         }
     }
 
-    if largest_backfill <= Duration::zero() {
+    let Some(earliest_start) = not_before.values().min().copied() else {
         return Ok(());
-    }
+    };
 
-    let mut ts = round_up_to_minute(now - largest_backfill);
+    // Nothing is backfilled from before `earliest_start`, so a very long `?fill=` must not make
+    // the loop below walk through (or the subtraction overflow on) all the time before it.
+    let window_start = now
+        .checked_sub_signed(largest_backfill)
+        .map_or(earliest_start, |start| start.max(earliest_start));
+    let mut ts = round_up_to_minute(window_start);
     // Schedule one minute's worth of entries at a time (rather than batching the whole backfill
     // window into a single statement): the same identifier legitimately recurs across multiple
     // backfilled minutes, and a single `INSERT ... ON CONFLICT DO UPDATE` cannot affect the same

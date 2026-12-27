@@ -79,6 +79,40 @@ impl LocalQueue {
         self.closed.send_replace(true);
     }
 
+    /// Empties the queue, returning every job still in it to the database uncounted. Only call it
+    /// once no slot is using the queue any more, or a refill in progress could be missed.
+    pub(crate) async fn return_all(&self, pool: &Pool, schema: &str, events: &WorkerEvents) {
+        let job_ids: Vec<i64> = self
+            .queue
+            .lock()
+            .await
+            .drain(..)
+            .map(|queued| queued.job.id)
+            .collect();
+        if job_ids.is_empty() {
+            return;
+        }
+        let returned = match pool.get().await {
+            Ok(client) => {
+                pgworker_db::return_jobs(&client, schema, &self.worker_id, &job_ids).await
+            }
+            Err(e) => Err(WorkerError::Database(e.to_string())),
+        };
+        match returned {
+            Ok(()) => {
+                for job_id in job_ids {
+                    let _ = events.send(WorkerEvent::JobReturned { job_id });
+                }
+            }
+            Err(e) => {
+                let _ = events.send(WorkerEvent::Error {
+                    context: "local_queue.return_all",
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
     /// Returns the next job to run, refilling from the database if the in-memory queue is empty
     /// (subject to `refetch_delay`), or `None` if the database has nothing claimable right now.
     pub async fn take_job(

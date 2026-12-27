@@ -344,22 +344,39 @@ async fn run_once_records_failures_and_skips_forbidden_flags() {
 }
 
 #[tokio::test]
-async fn run_once_reports_a_panicking_handler() {
-    let Some((_client, url, schema)) = test_schema("run_once_panic").await else {
+async fn run_once_records_a_panic_as_a_failure_and_carries_on() {
+    let Some((client, url, schema)) = test_schema("run_once_panic").await else {
         eprintln!("DATABASE_URL not set, skipping");
         return;
     };
-    let tasks = TaskList::new().task("panics", |_job| async { panic!("handler panicked") });
+    let tasks = noop_tasks().task("panics", |_job| async { panic!("handler panicked") });
     let options = WorkerOptions::new(&url, tasks).schema(&schema);
     pgworker::run_migrations(&options)
         .await
         .expect("migrations should succeed");
-    pgworker::quick_add_job(&url, &schema, &JobSpec::new("panics"))
-        .await
-        .expect("quick_add_job should succeed");
+    for task in ["panics", "noop"] {
+        pgworker::quick_add_job(&url, &schema, &JobSpec::new(task))
+            .await
+            .expect("quick_add_job should succeed");
+    }
 
-    let err = pgworker::run_once(options).await.unwrap_err().to_string();
-    assert!(err.contains("worker task panicked"), "{err}");
+    pgworker::run_once(options)
+        .await
+        .expect("a panicking job is not a run_once error");
+
+    let row = client
+        .query_one(
+            &format!("select task_identifier, last_error, locked_by from \"{schema}\".jobs"),
+            &[],
+        )
+        .await
+        .expect("only the panicking job should be left");
+    assert_eq!(row.get::<_, String>(0), "panics");
+    assert_eq!(
+        row.get::<_, Option<String>>(1).as_deref(),
+        Some("task handler panicked: handler panicked")
+    );
+    assert_eq!(row.get::<_, Option<String>>(2), None);
 }
 
 #[tokio::test]
@@ -427,7 +444,6 @@ async fn an_invalid_crontab_is_rejected() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: run() leaves its worker pool running when the crontab is invalid"]
 async fn run_leaves_nothing_running_after_an_invalid_crontab() {
     let Some((client, url, schema)) = test_schema("bad_crontab_leak").await else {
         eprintln!("DATABASE_URL not set, skipping");
@@ -443,6 +459,9 @@ async fn run_leaves_nothing_running_after_an_invalid_crontab() {
         .schema(&schema)
         .poll_interval(Duration::from_millis(50))
         .crontab("not a crontab");
+    pgworker::run_migrations(&options)
+        .await
+        .expect("migrations should succeed");
     assert!(matches!(
         pgworker::run(options).await.err(),
         Some(WorkerError::InvalidCrontab(_))

@@ -44,9 +44,10 @@ fn time_phrase_errors() {
 }
 
 #[test]
-#[ignore = "known bug: a huge duration overflows instead of being rejected"]
 fn time_phrase_overflow_is_rejected() {
-    assert!(parse_time_phrase("9999999999999999w").is_err());
+    for phrase in ["9999999999999999w", "9223372036854775s9223372036854775s"] {
+        assert!(parse_time_phrase(phrase).is_err(), "{phrase}");
+    }
 }
 
 #[test]

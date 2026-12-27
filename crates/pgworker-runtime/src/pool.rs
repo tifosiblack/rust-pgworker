@@ -71,7 +71,7 @@ pub struct WorkerPool {
     events: WorkerEvents,
     graceful_tx: watch::Sender<bool>,
     forceful_tx: watch::Sender<bool>,
-    local_queue: Option<Arc<LocalQueue>>,
+    shared: Arc<SlotContext>,
     slot_handles: Vec<JoinHandle<()>>,
     aux_handles: Vec<JoinHandle<()>>,
     graceful_shutdown_timeout: Duration,
@@ -144,13 +144,13 @@ impl WorkerPool {
             tasks,
             task_ids,
             options,
-            local_queue: local_queue.clone(),
+            local_queue,
             events: events.clone(),
         });
         let slot_handles = (0..concurrency)
             .map(|_| {
                 let slot = Slot {
-                    worker_id: match &local_queue {
+                    worker_id: match &shared.local_queue {
                         Some(queue) => queue.worker_id().to_string(),
                         None => random_worker_id(),
                     },
@@ -169,7 +169,7 @@ impl WorkerPool {
             events,
             graceful_tx,
             forceful_tx,
-            local_queue,
+            shared,
             slot_handles,
             aux_handles,
             graceful_shutdown_timeout,
@@ -184,7 +184,7 @@ impl WorkerPool {
     /// Tells every slot to stop claiming jobs, including one waiting on a local-queue refill.
     fn stop_claiming(&self) {
         let _ = self.graceful_tx.send(true);
-        if let Some(queue) = &self.local_queue {
+        if let Some(queue) = &self.shared.local_queue {
             queue.close();
         }
     }
@@ -211,6 +211,7 @@ impl WorkerPool {
             }
         }
 
+        self.shared.return_queued_jobs().await;
         for handle in self.aux_handles {
             handle.abort();
         }
@@ -224,6 +225,7 @@ impl WorkerPool {
         self.stop_claiming();
         let _ = self.forceful_tx.send(true);
         futures_util::future::join_all(self.slot_handles).await;
+        self.shared.return_queued_jobs().await;
         for handle in self.aux_handles {
             handle.abort();
         }
@@ -255,6 +257,16 @@ impl SlotContext {
             context,
             message: error.to_string(),
         });
+    }
+
+    /// Returns the jobs claimed into the local queue that no slot got to run, so that another
+    /// worker can. Only call it once every slot has stopped.
+    async fn return_queued_jobs(&self) {
+        if let Some(queue) = &self.local_queue {
+            queue
+                .return_all(&self.pool, &self.options.schema, &self.events)
+                .await;
+        }
     }
 
     /// Checks out a pooled connection, reporting a failure as an event.

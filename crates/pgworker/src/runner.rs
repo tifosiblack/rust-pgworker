@@ -76,20 +76,29 @@ impl Runner {
 /// [`Runner`] handle immediately — equivalent to graphile-worker's `run()`.
 pub async fn run(options: WorkerOptions) -> Result<Runner, WorkerError> {
     let pg_config = parse_config(&options.connection_string)?;
+    // Everything that can fail comes before the worker pool starts: returning an error once it
+    // is running would leave it processing jobs with no handle to stop it.
+    let cron_runner = match &options.crontab {
+        Some(crontab_text) => Some(pgworker_cron::CronRunner::new(
+            options.schema.clone(),
+            pgworker_cron::parse_crontab(crontab_text)?,
+        )?),
+        None => None,
+    };
 
     let mut migrate_client = connect(&pg_config).await?;
     pgworker_migrate::run_migrations(&mut migrate_client, &options.schema).await?;
     drop(migrate_client);
 
-    let runtime_options: RuntimeOptions = (&options).into();
-    let pool = WorkerPool::spawn(pg_config.clone(), options.tasks.clone(), runtime_options).await?;
-
-    let cron = match options.crontab {
-        Some(crontab_text) => Some(start_cron(&pg_config, &options.schema, &crontab_text).await?),
+    let cron = match cron_runner {
+        Some(cron_runner) => Some((cron_runner, connect(&pg_config).await?)),
         None => None,
     };
+    let admin_pool = build_pool(pg_config.clone(), 2)?;
 
-    let admin_pool = build_pool(pg_config, 2)?;
+    let runtime_options: RuntimeOptions = (&options).into();
+    let pool = WorkerPool::spawn(pg_config, options.tasks, runtime_options).await?;
+    let cron = cron.map(|(cron_runner, client)| start_cron(cron_runner, client));
 
     Ok(Runner {
         pool: Some(pool),
@@ -99,19 +108,15 @@ pub async fn run(options: WorkerOptions) -> Result<Runner, WorkerError> {
     })
 }
 
-async fn start_cron(
-    pg_config: &tokio_postgres::Config,
-    schema: &str,
-    crontab_text: &str,
-) -> Result<CronHandle, WorkerError> {
-    let items = pgworker_cron::parse_crontab(crontab_text)?;
-    let cron_runner = pgworker_cron::CronRunner::new(schema.to_string(), items)?;
-    let client = connect(pg_config).await?;
+fn start_cron(
+    cron_runner: pgworker_cron::CronRunner,
+    client: tokio_postgres::Client,
+) -> CronHandle {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let join = tokio::spawn(async move {
         cron_runner.run(&client, shutdown_rx).await;
     });
-    Ok(CronHandle { shutdown_tx, join })
+    CronHandle { shutdown_tx, join }
 }
 
 /// Runs every currently-available job to completion, then returns — equivalent to

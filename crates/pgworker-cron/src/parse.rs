@@ -99,7 +99,12 @@ pub fn parse_time_phrase(phrase: &str) -> Result<Duration, WorkerError> {
                 )));
             }
         };
-        total_ms += quantity * unit_ms;
+        total_ms = quantity
+            .checked_mul(unit_ms)
+            .and_then(|ms| total_ms.checked_add(ms))
+            .ok_or_else(|| {
+                WorkerError::InvalidCrontab(format!("invalid time phrase '{phrase}', too long"))
+            })?;
         remaining = chars.as_str();
     }
     Ok(Duration::milliseconds(total_ms))

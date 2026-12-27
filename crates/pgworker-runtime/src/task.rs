@@ -6,11 +6,14 @@
 //! is the whole public surface for now; an ergonomic `#[pgworker::task]` attribute macro is a
 //! possible future addition, not currently planned.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use pgworker_types::Job;
 
 /// A future returned by a task handler, boxed so [`TaskList`] can store handlers of different
@@ -21,7 +24,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// and triggers the exponential back-off retry, matching upstream exactly: graphile-worker also
 /// has no handler-side way to force a job to fail permanently without retrying (that's only
 /// available from outside the handler, via `WorkerUtils::permanently_fail_jobs` in the `pgworker`
-/// crate).
+/// crate). A handler that panics is treated as if it had returned an `Err` with the panic message.
 pub type TaskResult = Result<(), String>;
 
 /// A boxed, cloneable task handler.
@@ -56,7 +59,17 @@ impl TaskList {
     {
         self.tasks.insert(
             identifier.into(),
-            Arc::new(move |job| Box::pin(handler(job))),
+            Arc::new(move |job| {
+                // The handler can panic both while creating its future and while running it.
+                match catch_unwind(AssertUnwindSafe(|| handler(job))) {
+                    Ok(future) => {
+                        Box::pin(AssertUnwindSafe(future).catch_unwind().map(|result| {
+                            result.unwrap_or_else(|panic| Err(panic_message(&*panic)))
+                        }))
+                    }
+                    Err(panic) => Box::pin(std::future::ready(Err(panic_message(&*panic)))),
+                }
+            }),
         );
         self
     }
@@ -74,6 +87,16 @@ impl TaskList {
     pub fn identifiers(&self) -> Vec<String> {
         self.tasks.keys().cloned().collect()
     }
+}
+
+/// Describes a caught panic, for the job's `last_error`.
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    let message = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown cause");
+    format!("task handler panicked: {message}")
 }
 
 impl std::fmt::Debug for TaskList {
@@ -121,6 +144,34 @@ mod tests {
         assert_eq!(result_a, Ok(()));
         let result_b = (tasks.get("b").unwrap())(dummy_job("b")).await;
         assert_eq!(result_b, Err("boom".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_panic_becomes_a_task_error() {
+        let tasks = TaskList::new()
+            .task("while_running", |job| async move {
+                panic!("job {} is cursed", job.id)
+            })
+            .task("before_running", |job| {
+                assert_eq!(job.id, 0, "no future yet");
+                async { Ok(()) }
+            })
+            .task("not_a_string", |_job| async { std::panic::panic_any(42) });
+        let run = async |name: &str| {
+            (tasks.get(name).unwrap())(dummy_job(name))
+                .await
+                .unwrap_err()
+        };
+
+        assert_eq!(
+            run("while_running").await,
+            "task handler panicked: job 1 is cursed"
+        );
+        assert!(run("before_running").await.contains("no future yet"));
+        assert_eq!(
+            run("not_a_string").await,
+            "task handler panicked: unknown cause"
+        );
     }
 
     #[test]

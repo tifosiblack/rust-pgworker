@@ -607,7 +607,6 @@ async fn stale_lock_sweep_recovers_a_dead_workers_job() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: LISTEN is never sent, so idle slots only ever wake up by polling"]
 async fn listen_wakes_idle_slots_and_survives_a_dropped_connection() {
     let Some((client, config, schema)) = test_schema("listen").await else {
         eprintln!("DATABASE_URL not set, skipping");
@@ -788,7 +787,6 @@ async fn errors_while_recording_a_jobs_outcome_are_reported() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: a panicking handler kills its polling slot and leaves the job locked"]
 async fn a_panicking_handler_fails_its_job_and_keeps_the_slot_alive() {
     let Some((client, config, schema)) = test_schema("panic").await else {
         eprintln!("DATABASE_URL not set, skipping");
@@ -817,7 +815,6 @@ async fn a_panicking_handler_fails_its_job_and_keeps_the_slot_alive() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: jobs waiting in the local queue stay locked after shutdown"]
 async fn shutdown_returns_jobs_still_waiting_in_the_local_queue() {
     let Some((client, config, schema)) = test_schema("local_queue_shutdown").await else {
         eprintln!("DATABASE_URL not set, skipping");
@@ -849,11 +846,17 @@ async fn shutdown_returns_jobs_still_waiting_in_the_local_queue() {
 
     let locked: i64 = client
         .query_one(
-            &format!("select count(*) from \"{schema}\".jobs where locked_by is not null"),
+            &format!(
+                "select count(*) from \"{schema}\".jobs
+                 where locked_by is not null or attempts <> 0"
+            ),
             &[],
         )
         .await
         .expect("count query should succeed")
         .get(0);
-    assert_eq!(locked, 0, "no job may stay locked by a stopped worker");
+    assert_eq!(
+        locked, 0,
+        "every job should be unlocked, with its attempt uncounted"
+    );
 }
