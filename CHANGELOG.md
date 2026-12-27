@@ -5,8 +5,19 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Fixed
+
+- `LISTEN` was never actually sent, so idle workers only discovered new jobs at the next
+  `poll_interval` (up to 2 seconds by default). They now start within milliseconds.
+- Stopping an idle worker with the local queue enabled no longer waits for each slot's
+  `refetch_delay` in turn.
+
 ### Changed
 
+- Claiming, completing, failing and returning a job, and `add_job`, each take one round trip per
+  statement instead of up to three.
+- A burst of notifications received while a slot is busy now costs one extra poll, not one each.
+- With the local queue enabled, idle slots share an empty refill instead of each repeating it.
 - Routine dependency maintenance: `tokio` 1.54→1.55, `thiserror` 2.0.21→2.0.24 and transitive
   crates in `Cargo.lock`, `marked` 18.4.2→18.4.4 (documentation site), and
   `docker/setup-qemu-action` 3→4 (release workflow).
@@ -14,9 +25,7 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 ### Documentation
 
 - Clarified in `docs/deviations.md` that `--no-prepared-statements` (for PgBouncer
-  transaction-pooling compatibility) is a deliberate, tracked gap rather than an oversight:
-  implementing it properly would require routing every SQL call through the simple query
-  protocol with manually escaped parameters, which is deferred rather than shipped half-done.
+  transaction-pooling compatibility) is a deliberate, tracked gap rather than an oversight.
 
 ## 0.1.1
 

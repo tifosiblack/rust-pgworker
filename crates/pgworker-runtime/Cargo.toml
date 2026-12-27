@@ -10,7 +10,6 @@ repository.workspace = true
 [dependencies]
 pgworker-types.workspace = true
 pgworker-db.workspace = true
-pgworker-cron.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 tokio-postgres.workspace = true
 deadpool-postgres.workspace = true

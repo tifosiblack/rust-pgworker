@@ -9,11 +9,16 @@
 //! protocol: every statement is scoped to `locked_by = <worker_id>`, matching graphile-worker's
 //! `getJobs`/`batchCompleteJobs`/`batchFailJobs`/`returnJobs`/`resetLockedAt` (see `src/sql/*.ts`
 //! upstream) function-for-function.
+//!
+//! The statements run once per job use tokio-postgres's `*_typed` methods: with the parameter types
+//! given up front, each takes a single round trip instead of the three (prepare, execute, close)
+//! that `query`/`execute` need when handed SQL text.
 
 use std::collections::HashMap;
 
 use pgworker_types::{Job, WorkerError};
 use serde_json::Value;
+use tokio_postgres::types::{ToSql, Type};
 
 use crate::{raw_job_into_job, row_to_raw_job};
 
@@ -145,14 +150,15 @@ left join \"{schema}\"._private_tasks as tasks on tasks.id = locked.task_id
 left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = locked.job_queue_id"
     );
 
-    let rows = if has_flags {
-        client
-            .query(&text, &[&worker_id, &task_ids, &forbidden_flags])
-            .await
-    } else {
-        client.query(&text, &[&worker_id, &task_ids]).await
+    let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
+        vec![(&worker_id, Type::TEXT), (&task_ids, Type::INT4_ARRAY)];
+    if has_flags {
+        params.push((&forbidden_flags, Type::TEXT_ARRAY));
     }
-    .map_err(|e| WorkerError::Database(e.to_string()))?;
+    let rows = client
+        .query_typed(&text, &params)
+        .await
+        .map_err(|e| WorkerError::Database(e.to_string()))?;
 
     Ok(rows
         .iter()
@@ -183,7 +189,7 @@ pub async fn batch_complete_jobs(
         return Ok(());
     }
     client
-        .execute(
+        .execute_typed(
             &format!(
                 "with j as (
   delete from \"{schema}\"._private_jobs as jobs
@@ -196,7 +202,7 @@ set locked_by = null, locked_at = null
 from j
 where job_queues.id = j.job_queue_id and job_queues.locked_by = $2::text"
             ),
-            &[&job_ids, &worker_id],
+            &[(&job_ids, Type::INT8_ARRAY), (&worker_id, Type::TEXT)],
         )
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
@@ -249,7 +255,7 @@ pub async fn fail_jobs(
     .map_err(|e| WorkerError::Database(e.to_string()))?;
 
     client
-        .execute(
+        .execute_typed(
             &format!(
                 "with j as (
 update \"{schema}\"._private_jobs as jobs
@@ -268,7 +274,7 @@ set locked_by = null, locked_at = null
 from j
 where job_queues.id = j.job_queue_id and job_queues.locked_by = $1::text"
             ),
-            &[&worker_id, &payload],
+            &[(&worker_id, Type::TEXT), (&payload, Type::JSON)],
         )
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
@@ -290,7 +296,7 @@ pub async fn return_jobs(
         return Ok(());
     }
     client
-        .execute(
+        .execute_typed(
             &format!(
                 "with j as (
 update \"{schema}\"._private_jobs as jobs
@@ -303,7 +309,7 @@ set locked_by = null, locked_at = null
 from j
 where job_queues.id = j.job_queue_id and job_queues.locked_by = $1::text"
             ),
-            &[&worker_id, &job_ids],
+            &[(&worker_id, Type::TEXT), (&job_ids, Type::INT8_ARRAY)],
         )
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;

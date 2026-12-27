@@ -26,35 +26,36 @@ use chrono::{DateTime, Utc};
 use pgworker_types::{Job, JobSpec, WorkerError};
 use serde_json::Value;
 use tokio_postgres::Row;
+use tokio_postgres::types::Type;
 
 /// Mirrors the `<schema>.job_spec` composite type field-for-field so it can be bound as a
 /// `job_spec[]` parameter to `add_jobs`. Kept separate from `pgworker_types::JobSpec` (which also
 /// carries `job_key_mode`, not part of the SQL `job_spec` type) and because postgres-types'
-/// `#[derive(ToSql)]` needs plain owned fields in the composite's declared column order.
+/// `#[derive(ToSql)]` needs plain fields in the composite's declared column order.
 #[derive(Debug, postgres_types::ToSql)]
 #[postgres(name = "job_spec")]
-struct PgJobSpec {
-    identifier: String,
-    payload: Value,
-    queue_name: Option<String>,
+struct PgJobSpec<'a> {
+    identifier: &'a str,
+    payload: &'a Value,
+    queue_name: Option<&'a str>,
     run_at: Option<DateTime<Utc>>,
     max_attempts: Option<i16>,
-    job_key: Option<String>,
+    job_key: Option<&'a str>,
     priority: Option<i16>,
-    flags: Option<Vec<String>>,
+    flags: Option<&'a [String]>,
 }
 
-impl From<&JobSpec> for PgJobSpec {
-    fn from(spec: &JobSpec) -> Self {
+impl<'a> From<&'a JobSpec> for PgJobSpec<'a> {
+    fn from(spec: &'a JobSpec) -> Self {
         Self {
-            identifier: spec.identifier.clone(),
-            payload: spec.payload.clone(),
-            queue_name: spec.queue_name.clone(),
+            identifier: &spec.identifier,
+            payload: &spec.payload,
+            queue_name: spec.queue_name.as_deref(),
             run_at: spec.run_at,
             max_attempts: spec.max_attempts,
-            job_key: spec.job_key.clone(),
+            job_key: spec.job_key.as_deref(),
             priority: spec.priority,
-            flags: spec.flags.clone(),
+            flags: spec.flags.as_deref(),
         }
     }
 }
@@ -111,13 +112,13 @@ async fn resolve_names(
     job_queue_id: Option<i32>,
 ) -> Result<(String, Option<String>), WorkerError> {
     let row = client
-        .query_one(
+        .query_typed_one(
             &format!(
                 "select
                    (select identifier from \"{schema}\"._private_tasks where id = $1) as task_identifier,
                    (select queue_name from \"{schema}\"._private_job_queues where id = $2) as queue_name"
             ),
-            &[&task_id, &job_queue_id],
+            &[(&task_id, Type::INT4), (&job_queue_id, Type::INT4)],
         )
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
@@ -190,18 +191,18 @@ pub async fn add_job(
     let job_key_mode = spec.job_key_mode.as_str();
 
     let row = client
-        .query_one(
+        .query_typed_one(
             &format!("select * from \"{schema}\".add_job($1, $2, $3, $4, $5, $6, $7, $8, $9)"),
             &[
-                &spec.identifier,
-                &spec.payload,
-                &spec.queue_name,
-                &spec.run_at,
-                &max_attempts,
-                &spec.job_key,
-                &priority,
-                &spec.flags,
-                &job_key_mode,
+                (&spec.identifier, Type::TEXT),
+                (&spec.payload, Type::JSON),
+                (&spec.queue_name, Type::TEXT),
+                (&spec.run_at, Type::TIMESTAMPTZ),
+                (&max_attempts, Type::INT4),
+                (&spec.job_key, Type::TEXT),
+                (&priority, Type::INT4),
+                (&spec.flags, Type::TEXT_ARRAY),
+                (&job_key_mode, Type::TEXT),
             ],
         )
         .await
@@ -216,7 +217,7 @@ pub async fn add_job(
 }
 
 /// Bulk variant of [`add_job`], inserting/updating many jobs in a single round trip via the SQL
-/// `add_jobs` function (name resolution still takes 2 extra round trips total, regardless of
+/// `add_jobs` function (name resolution still takes at most 2 extra queries, regardless of
 /// batch size). Unlike `add_job`, there is no bulk `unsafe_dedupe` mode (matching upstream):
 /// every spec's `job_key_mode` is ignored here in favour of the single
 /// `job_key_preserve_run_at` flag applied to the whole batch.
@@ -226,7 +227,7 @@ pub async fn add_jobs(
     specs: &[JobSpec],
     job_key_preserve_run_at: bool,
 ) -> Result<Vec<Job>, WorkerError> {
-    let pg_specs: Vec<PgJobSpec> = specs.iter().map(PgJobSpec::from).collect();
+    let pg_specs: Vec<PgJobSpec<'_>> = specs.iter().map(PgJobSpec::from).collect();
 
     let rows = client
         .query(
@@ -252,7 +253,7 @@ pub async fn add_jobs(
 }
 
 /// Batch equivalent of [`resolve_names`] for [`add_jobs`]: resolves every distinct
-/// `task_id`/`job_queue_id` referenced by `raws` in 2 round trips total (instead of 2 per job),
+/// `task_id`/`job_queue_id` referenced by `raws` in at most 2 queries total (instead of 1 per job),
 /// for the same read-committed-snapshot reason described on [`resolve_names`].
 pub(crate) async fn resolve_names_bulk(
     client: &tokio_postgres::Client,
@@ -283,6 +284,10 @@ pub(crate) async fn resolve_names_bulk(
         .iter()
         .map(|row| (row.get("id"), row.get("identifier")))
         .collect();
+
+    if queue_ids.is_empty() {
+        return Ok((task_map, HashMap::new()));
+    }
 
     let queue_rows = client
         .query(
