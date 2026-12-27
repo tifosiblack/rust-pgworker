@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.2.0
+
 ### Fixed
 
 - `LISTEN` was never actually sent, so idle workers only discovered new jobs at the next
