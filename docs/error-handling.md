@@ -26,7 +26,7 @@ Reproduced exactly from graphile-worker's documented table; see
 ## Termination signal
 
 `SIGINT`/`SIGTERM` triggers a graceful shutdown: stop claiming new jobs, wait for in-flight jobs to
-finish, then exit. A second signal within 5 seconds triggers a forceful shutdown: in-flight jobs are
+finish, then exit. A second signal triggers a forceful shutdown: in-flight jobs are
 released back to the queue to retry elsewhere, and the process exits immediately.
 
 ## Instantaneous exit

@@ -193,6 +193,12 @@ impl WorkerPool {
     /// `graceful_shutdown_timeout`; if that elapses, escalates to a forceful shutdown (aborting
     /// in-flight jobs and returning them to the queue uncounted) and waits for that to complete.
     pub async fn graceful_shutdown(self) {
+        self.graceful_shutdown_unless(std::future::pending()).await;
+    }
+
+    /// Like [`WorkerPool::graceful_shutdown`], but also escalates to a forceful shutdown as soon
+    /// as `escalate` completes, if that comes before `graceful_shutdown_timeout`.
+    pub async fn graceful_shutdown_unless(self, escalate: impl Future<Output = ()>) {
         let _ = self.events.send(WorkerEvent::GracefulShutdownStarted);
         self.stop_claiming();
 
@@ -202,13 +208,15 @@ impl WorkerPool {
         let join_fut = futures_util::future::join_all(self.slot_handles);
         tokio::pin!(join_fut);
 
-        tokio::select! {
-            _ = &mut join_fut => {}
-            () = tokio::time::sleep(timeout) => {
-                let _ = events.send(WorkerEvent::ForcefulShutdownStarted);
-                let _ = forceful_tx.send(true);
-                join_fut.await;
-            }
+        let finished = tokio::select! {
+            _ = &mut join_fut => true,
+            () = tokio::time::sleep(timeout) => false,
+            () = escalate => false,
+        };
+        if !finished {
+            let _ = events.send(WorkerEvent::ForcefulShutdownStarted);
+            let _ = forceful_tx.send(true);
+            join_fut.await;
         }
 
         self.shared.return_queued_jobs().await;
