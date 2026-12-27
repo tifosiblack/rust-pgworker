@@ -32,7 +32,7 @@ pgworker-runtime = { path = "crates/pgworker-runtime", version = "0.1.1" }
 pgworker = { path = "crates/pgworker", version = "0.1.1" }
 
 tokio = "1"
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-chrono-0_4"] }
+tokio-postgres = { version = "0.7.17", features = ["with-serde_json-1", "with-chrono-0_4"] }
 postgres-types = { version = "0.2", features = ["derive", "with-serde_json-1", "with-chrono-0_4"] }
 deadpool-postgres = "0.15"
 serde = { version = "1", features = ["derive"] }

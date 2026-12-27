@@ -226,3 +226,66 @@ async fn remove_job_with_unknown_key_returns_none() {
         .expect("remove_job should succeed even with an unknown key");
     assert_eq!(removed, None);
 }
+
+#[tokio::test]
+async fn every_job_field_round_trips_through_the_database() {
+    let Some((client, schema)) = test_schema("round_trip").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let run_at = chrono::DateTime::from_timestamp(4_102_444_800, 0).unwrap();
+    let spec = JobSpec {
+        payload: json!({"n": 1}),
+        queue_name: Some("emails".to_string()),
+        run_at: Some(run_at),
+        max_attempts: Some(3),
+        job_key: Some("key".to_string()),
+        priority: Some(-5),
+        flags: Some(vec!["b".to_string(), "a".to_string()]),
+        ..JobSpec::new("send_email")
+    };
+
+    let added = pgworker_db::add_job(&client, &schema, &spec)
+        .await
+        .expect("add_job should succeed");
+    let bulk = pgworker_db::add_jobs(&client, &schema, std::slice::from_ref(&spec), false)
+        .await
+        .expect("add_jobs should succeed");
+    assert_eq!(bulk.len(), 1);
+    assert_eq!(bulk[0].id, added.id, "the same key must reuse the job");
+
+    for job in [&added, &bulk[0]] {
+        assert_eq!(job.task_identifier, "send_email");
+        assert_eq!(job.payload, json!({"n": 1}));
+        assert_eq!(job.queue_name.as_deref(), Some("emails"));
+        assert_eq!(job.run_at, run_at);
+        assert_eq!(job.max_attempts, 3);
+        assert_eq!(job.key.as_deref(), Some("key"));
+        assert_eq!(job.priority, -5);
+        assert_eq!(job.flags, Some(vec!["a".to_string(), "b".to_string()]));
+    }
+}
+
+#[tokio::test]
+async fn a_missing_schema_is_a_database_error() {
+    let Some((client, _schema)) = test_schema("missing").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let missing = "pgworker_test_does_not_exist";
+    let spec = JobSpec::new("t");
+    let errors = [
+        pgworker_db::add_job(&client, missing, &spec).await.err(),
+        pgworker_db::add_jobs(&client, missing, std::slice::from_ref(&spec), false)
+            .await
+            .err(),
+        pgworker_db::remove_job(&client, missing, "key").await.err(),
+    ];
+    for (idx, error) in errors.iter().enumerate() {
+        assert!(
+            matches!(error, Some(pgworker_types::WorkerError::Database(_))),
+            "call {idx}: {error:?}"
+        );
+    }
+}

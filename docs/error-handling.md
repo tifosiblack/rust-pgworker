@@ -7,6 +7,10 @@ If a task executor returns `Err`, the job fails and is rescheduled with exponent
 [Exponential back-off](#exponential-back-off) below). After about 4 hours, retries settle into a
 roughly 6-hour cadence until `max_attempts` is reached.
 
+A handler that panics counts as a failure too: the job records the panic message as its last error
+and is retried, and the worker carries on. This relies on unwinding, so it does not apply to a
+binary built with `panic = "abort"`.
+
 ## Exponential back-off
 
 | attempt | delay |

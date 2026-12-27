@@ -9,7 +9,7 @@ use std::time::Duration;
 use pgworker_runtime::{
     ForbiddenFlags, LocalQueueOptions, RuntimeOptions, TaskList, WorkerEvent, WorkerPool,
 };
-use pgworker_types::JobSpec;
+use pgworker_types::{JobSpec, WorkerError};
 use serde_json::json;
 use tokio_postgres::NoTls;
 
@@ -417,4 +417,446 @@ async fn dynamic_forbidden_flags_are_reevaluated_before_each_poll() {
     );
 
     pool.graceful_shutdown().await;
+}
+
+/// Waits (up to 5 seconds) for an event matching `matches`, skipping every other one.
+async fn wait_for_event(
+    events: &mut tokio::sync::broadcast::Receiver<WorkerEvent>,
+    matches: impl Fn(&WorkerEvent) -> bool,
+) -> WorkerEvent {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Ok(event) if matches(&event) => return event,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(e) => panic!("event stream closed before the expected event: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the expected event should have been emitted")
+}
+
+fn is_error_from(event: &WorkerEvent, expected: &str) -> bool {
+    matches!(event, WorkerEvent::Error { context, .. } if *context == expected)
+}
+
+#[test]
+fn default_options_match_the_documented_defaults() {
+    let options = RuntimeOptions::default();
+    assert_eq!(options.schema, "pgworker");
+    assert_eq!(options.concurrency, 1);
+    assert_eq!(options.poll_interval, Duration::from_secs(2));
+    assert_eq!(options.graceful_shutdown_timeout, Duration::from_secs(5));
+    assert_eq!(options.stale_lock_min_interval, Duration::from_secs(480));
+    assert_eq!(options.stale_lock_max_interval, Duration::from_secs(600));
+    assert_eq!(options.max_pool_size, 10);
+    assert!(options.local_queue.is_none());
+
+    let local_queue = LocalQueueOptions::default();
+    assert_eq!(local_queue.size, 10);
+    assert_eq!(local_queue.ttl, Duration::from_secs(300));
+    assert_eq!(local_queue.refetch_delay, Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn spawn_rejects_an_empty_task_list() {
+    let result = WorkerPool::spawn(
+        tokio_postgres::Config::new(),
+        TaskList::new(),
+        RuntimeOptions::default(),
+    )
+    .await;
+    assert!(matches!(result.err(), Some(WorkerError::Config(_))));
+}
+
+#[tokio::test]
+async fn spawn_reports_an_unreachable_database() {
+    let mut config = tokio_postgres::Config::new();
+    config.host("127.0.0.1").port(1).user("nobody");
+    let tasks = TaskList::new().task("noop", |_job| async { Ok(()) });
+
+    let result = WorkerPool::spawn(config, tasks, RuntimeOptions::default()).await;
+    assert!(matches!(result.err(), Some(WorkerError::Database(_))));
+}
+
+#[tokio::test]
+async fn failing_the_last_attempt_emits_job_permanently_failed() {
+    let Some((client, config, schema)) = test_schema("permafail").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let tasks = TaskList::new().task("always_fails", |_job| async { Err("boom".to_string()) });
+    let pool = WorkerPool::spawn(config, tasks, options_for(&schema))
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    let job = pgworker_db::add_job(
+        &client,
+        &schema,
+        &JobSpec {
+            max_attempts: Some(1),
+            ..JobSpec::new("always_fails")
+        },
+    )
+    .await
+    .expect("add_job should succeed");
+
+    let event = wait_for_event(&mut events, |e| {
+        matches!(
+            e,
+            WorkerEvent::JobFailed { .. } | WorkerEvent::JobPermanentlyFailed { .. }
+        )
+    })
+    .await;
+    assert!(
+        matches!(&event, WorkerEvent::JobPermanentlyFailed { job_id, error }
+            if *job_id == job.id && error == "boom"),
+        "unexpected event: {event:?}"
+    );
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn graceful_shutdown_escalates_after_its_timeout() {
+    let Some((client, config, schema)) = test_schema("graceful_timeout").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let tasks = TaskList::new().task("never_finishes", |_job| std::future::pending());
+    let mut options = options_for(&schema);
+    options.graceful_shutdown_timeout = Duration::from_millis(100);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("never_finishes"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobClaimed { .. })).await;
+
+    tokio::time::timeout(Duration::from_secs(5), pool.graceful_shutdown())
+        .await
+        .expect("shutdown must not wait forever for a stuck job");
+
+    let mut lifecycle = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            WorkerEvent::GracefulShutdownStarted => lifecycle.push("graceful"),
+            WorkerEvent::ForcefulShutdownStarted => lifecycle.push("forceful"),
+            WorkerEvent::JobReturned { .. } => lifecycle.push("returned"),
+            WorkerEvent::GracefulShutdownComplete => lifecycle.push("complete"),
+            _ => {}
+        }
+    }
+    assert_eq!(lifecycle, ["graceful", "forceful", "returned", "complete"]);
+
+    let row = client
+        .query_one(
+            &format!("select attempts, locked_by from \"{schema}\".jobs"),
+            &[],
+        )
+        .await
+        .expect("the stuck job should be back in the queue");
+    assert_eq!(row.get::<_, i16>(0), 0, "the attempt must not be counted");
+    assert!(row.get::<_, Option<String>>(1).is_none());
+}
+
+#[tokio::test]
+async fn stale_lock_sweep_recovers_a_dead_workers_job() {
+    let Some((client, config, schema)) = test_schema("stale_sweep").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    client
+        .execute(
+            &format!(
+                "update \"{schema}\"._private_jobs
+                 set locked_by = 'dead-worker', locked_at = now() - interval '5 hours'"
+            ),
+            &[],
+        )
+        .await
+        .expect("locking the job should succeed");
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.stale_lock_min_interval = Duration::from_millis(200);
+    options.stale_lock_max_interval = Duration::from_millis(250);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    wait_for_event(&mut events, |e| {
+        matches!(e, WorkerEvent::StaleLockSweepComplete)
+    })
+    .await;
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn listen_wakes_idle_slots_and_survives_a_dropped_connection() {
+    let Some((client, config, schema)) = test_schema("listen").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    // `application_name` identifies this pool's own LISTEN connection among those of the tests
+    // running in parallel.
+    let mut config = config;
+    config.application_name(&schema);
+    let listener_pid = async |not: Option<i32>| -> i32 {
+        for _ in 0..250 {
+            let row = client
+                .query_opt(
+                    "select pid from pg_stat_activity
+                     where application_name = $1 and query like 'listen %' and state = 'idle'
+                     and pid is distinct from $2",
+                    &[&schema, &not],
+                )
+                .await
+                .expect("query should succeed");
+            if let Some(row) = row {
+                return row.get(0);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no LISTEN connection found");
+    };
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    // Far longer than the test: only a notification can explain a job running.
+    options.poll_interval = Duration::from_secs(600);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    let first_pid = listener_pid(None).await;
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    client
+        .execute("select pg_terminate_backend($1)", &[&first_pid])
+        .await
+        .expect("terminating the LISTEN connection should succeed");
+    listener_pid(Some(first_pid)).await;
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn polling_and_sweep_errors_are_reported_and_recovered_from() {
+    let Some((client, config, schema)) = test_schema("poll_errors").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.stale_lock_min_interval = Duration::from_millis(50);
+    options.stale_lock_max_interval = Duration::from_millis(60);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+
+    let rename = async |from: &str, to: &str| {
+        client
+            .batch_execute(&format!(
+                "alter table \"{schema}\".\"{from}\" rename to \"{to}\""
+            ))
+            .await
+            .expect("rename should succeed");
+    };
+
+    let mut events = pool.events();
+    rename("_private_jobs", "_private_jobs_hidden").await;
+    wait_for_event(&mut events, |e| is_error_from(e, "fetch_jobs")).await;
+    wait_for_event(&mut events, |e| is_error_from(e, "reset_locked_at")).await;
+
+    rename("_private_jobs_hidden", "_private_jobs").await;
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn local_queue_refill_errors_are_reported_and_recovered_from() {
+    let Some((client, config, schema)) = test_schema("local_queue_errors").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.local_queue = Some(LocalQueueOptions {
+        refetch_delay: Duration::from_millis(20),
+        ..LocalQueueOptions::default()
+    });
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    client
+        .batch_execute(&format!(
+            "alter table \"{schema}\"._private_jobs rename to _private_jobs_hidden"
+        ))
+        .await
+        .expect("rename should succeed");
+    wait_for_event(&mut events, |e| is_error_from(e, "local_queue.take_job")).await;
+
+    client
+        .batch_execute(&format!(
+            "alter table \"{schema}\"._private_jobs_hidden rename to _private_jobs"
+        ))
+        .await
+        .expect("rename should succeed");
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn errors_while_recording_a_jobs_outcome_are_reported() {
+    let Some((client, config, schema)) = test_schema("outcome_errors").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    // Rejects exactly the two writes under test: deleting a completed job, and storing the
+    // error of a failed one. Claiming a job still works.
+    client
+        .batch_execute(&format!(
+            "create function \"{schema}\".refuse() returns trigger language plpgsql as
+               $$ begin raise exception 'refused'; end; $$;
+             create trigger refuse_complete before delete on \"{schema}\"._private_jobs
+               for each row execute function \"{schema}\".refuse();
+             create trigger refuse_fail before update on \"{schema}\"._private_jobs
+               for each row when (new.last_error is not null)
+               execute function \"{schema}\".refuse();"
+        ))
+        .await
+        .expect("installing the triggers should succeed");
+
+    let tasks = TaskList::new()
+        .task("succeeds", |_job| async { Ok(()) })
+        .task("fails", |_job| async { Err("boom".to_string()) });
+    let pool = WorkerPool::spawn(config, tasks, options_for(&schema))
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("succeeds"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| is_error_from(e, "batch_complete_jobs")).await;
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("fails"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| is_error_from(e, "fail_jobs")).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn a_panicking_handler_fails_its_job_and_keeps_the_slot_alive() {
+    let Some((client, config, schema)) = test_schema("panic").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    let tasks = TaskList::new()
+        .task("panics", |_job| async { panic!("handler panicked") })
+        .task("greet", |_job| async { Ok(()) });
+    let pool = WorkerPool::spawn(config, tasks, options_for(&schema))
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("panics"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobFailed { .. })).await;
+
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_returns_jobs_still_waiting_in_the_local_queue() {
+    let Some((client, config, schema)) = test_schema("local_queue_shutdown").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+
+    for _ in 0..3 {
+        pgworker_db::add_job(&client, &schema, &JobSpec::new("never_finishes"))
+            .await
+            .expect("add_job should succeed");
+    }
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let started_clone = started.clone();
+    let tasks = TaskList::new().task("never_finishes", move |_job| {
+        started_clone.notify_one();
+        std::future::pending()
+    });
+    let mut options = options_for(&schema);
+    options.local_queue = Some(LocalQueueOptions::default());
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("the first job should have started");
+
+    pool.forceful_shutdown().await;
+
+    let locked: i64 = client
+        .query_one(
+            &format!(
+                "select count(*) from \"{schema}\".jobs
+                 where locked_by is not null or attempts <> 0"
+            ),
+            &[],
+        )
+        .await
+        .expect("count query should succeed")
+        .get(0);
+    assert_eq!(
+        locked, 0,
+        "every job should be unlocked, with its attempt uncounted"
+    );
 }

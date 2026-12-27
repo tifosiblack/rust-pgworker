@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use deadpool_postgres::Pool;
 use pgworker_types::{Job, WorkerError};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::events::{WorkerEvent, WorkerEvents};
 use crate::forbidden_flags::ForbiddenFlags;
@@ -53,6 +53,7 @@ pub struct LocalQueue {
     queue: AsyncMutex<VecDeque<QueuedJob>>,
     refill: AsyncMutex<()>,
     last_empty_refetch: StdMutex<Option<Instant>>,
+    closed: watch::Sender<bool>,
 }
 
 impl LocalQueue {
@@ -62,6 +63,7 @@ impl LocalQueue {
             queue: AsyncMutex::new(VecDeque::new()),
             refill: AsyncMutex::new(()),
             last_empty_refetch: StdMutex::new(None),
+            closed: watch::Sender::new(false),
         }
     }
 
@@ -69,6 +71,46 @@ impl LocalQueue {
     /// regardless of which slot ends up running it.
     pub fn worker_id(&self) -> &str {
         &self.worker_id
+    }
+
+    /// Stops any further refill and wakes callers waiting out `refetch_delay`, so shutdown never
+    /// has to wait for it.
+    pub(crate) fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    /// Empties the queue, returning every job still in it to the database uncounted. Only call it
+    /// once no slot is using the queue any more, or a refill in progress could be missed.
+    pub(crate) async fn return_all(&self, pool: &Pool, schema: &str, events: &WorkerEvents) {
+        let job_ids: Vec<i64> = self
+            .queue
+            .lock()
+            .await
+            .drain(..)
+            .map(|queued| queued.job.id)
+            .collect();
+        if job_ids.is_empty() {
+            return;
+        }
+        let returned = match pool.get().await {
+            Ok(client) => {
+                pgworker_db::return_jobs(&client, schema, &self.worker_id, &job_ids).await
+            }
+            Err(e) => Err(WorkerError::Database(e.to_string())),
+        };
+        match returned {
+            Ok(()) => {
+                for job_id in job_ids {
+                    let _ = events.send(WorkerEvent::JobReturned { job_id });
+                }
+            }
+            Err(e) => {
+                let _ = events.send(WorkerEvent::Error {
+                    context: "local_queue.return_all",
+                    message: e.to_string(),
+                });
+            }
+        }
     }
 
     /// Returns the next job to run, refilling from the database if the in-memory queue is empty
@@ -90,15 +132,18 @@ impl LocalQueue {
             // The queue is empty: only one caller actually hits the database to refill it at a
             // time; everyone else waits for the lock, then re-checks the (hopefully now
             // refilled) queue before trying to refill again themselves.
+            let last_empty_before = *self.last_empty_refetch.lock().unwrap();
             let _refill_guard = self.refill.lock().await;
-            {
-                let queue = self.queue.lock().await;
-                if !queue.is_empty() {
-                    continue;
-                }
+            if !self.queue.lock().await.is_empty() {
+                continue;
             }
 
             let last_empty = *self.last_empty_refetch.lock().unwrap();
+            if last_empty.is_some() && last_empty != last_empty_before {
+                // The refill we were waiting for found nothing: repeating it straight away would
+                // only make every idle slot take its own turn at the same empty fetch.
+                return Ok(None);
+            }
             if let Some(last_empty) = last_empty {
                 let elapsed = last_empty.elapsed();
                 if elapsed < options.refetch_delay {
@@ -106,8 +151,15 @@ impl LocalQueue {
                     let _ = events.send(WorkerEvent::LocalQueueRefetchDelayed {
                         delay_ms: remaining.as_millis() as u64,
                     });
-                    tokio::time::sleep(remaining).await;
+                    let mut closed = self.closed.subscribe();
+                    tokio::select! {
+                        () = tokio::time::sleep(remaining) => {}
+                        _ = closed.wait_for(|closed| *closed) => {}
+                    }
                 }
+            }
+            if *self.closed.borrow() {
+                return Ok(None);
             }
 
             let flags = forbidden_flags.resolve().await;
