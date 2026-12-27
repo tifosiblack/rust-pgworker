@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.3.3
+
 ### Security
 
 - The npm packages are published with trusted publishing: a short-lived credential, tied to the
