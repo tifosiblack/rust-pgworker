@@ -53,6 +53,11 @@ npm run compare          # runs every check above and exits non-zero on failure
 
 Each check can also be run standalone, e.g. `node schema-diff.mjs` or `node cron-parity.mjs`.
 
+## Benchmark
+
+`npm run benchmark` compares the performance of both workers rather than their behaviour. See
+[Benchmarks](../docs/benchmarks.md) for how to run it, and for the results.
+
 ## CI
 
 This suite is not run on every pull request — it needs a real Node.js + graphile-worker install,

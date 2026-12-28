@@ -44,7 +44,7 @@ and what runs — each crate under `crates/` currently compiles but most functio
 | [Error handling](docs/error-handling.md) | retries, back-off, shutdown, and stale locks |
 | [Migrating from graphile-worker](docs/migration.md) | moving an existing deployment |
 | [Deviations](docs/deviations.md) | measured differences from graphile-worker, with reasons |
-| [Benchmarks](docs/benchmarks.md) | performance (once there's a runtime to measure) |
+| [Benchmarks](docs/benchmarks.md) | throughput, latency and memory compared with graphile-worker |
 | [Docker](docs/docker.md) | building and running the container image |
 
 ## Quick start
