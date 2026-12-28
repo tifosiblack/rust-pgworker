@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.4.0
+
 ### Added
 
 - `complete_job_batch_delay` removes completed jobs in batches, like graphile-worker's
