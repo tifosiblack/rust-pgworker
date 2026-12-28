@@ -61,11 +61,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .concurrency(concurrency)
         .max_pool_size(concurrency as usize + 1);
     if let Some(size) = number("BENCH_LOCAL_QUEUE")? {
-        options = options.local_queue(LocalQueueOptions {
-            size: size.try_into()?,
-            refetch_delay: Duration::from_millis(10),
-            ..LocalQueueOptions::default()
-        });
+        options = options
+            .local_queue(LocalQueueOptions {
+                size: size.try_into()?,
+                refetch_delay: Duration::from_millis(10),
+                ..LocalQueueOptions::default()
+            })
+            .complete_job_batch_delay(Duration::ZERO);
     }
     pgworker::run(options).await?.wait().await;
 

@@ -506,3 +506,79 @@ async fn empty_batches_are_no_ops_and_missing_schemas_are_errors() {
         );
     }
 }
+
+#[tokio::test]
+async fn pooled_connections_prepare_statements_once_and_recover_from_losing_them() {
+    let Some((client, schema)) = test_schema("prepared").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let config = std::env::var("DATABASE_URL").unwrap().parse().unwrap();
+    let pool = pgworker_db::job_pool(config, 1).expect("the pool should build");
+    let pooled = pool.get().await.expect("connecting should succeed");
+    let ids = task_ids(&client, &schema, &["greet"]).await;
+    for _ in 0..4 {
+        pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+            .await
+            .expect("add_job should succeed");
+    }
+    let claim = || pgworker_db::fetch_jobs(&pooled, &schema, "worker-1", &ids, 1, &[]);
+
+    for _ in 0..2 {
+        assert_eq!(claim().await.expect("claiming should succeed").len(), 1);
+    }
+    let prepared: i64 = pooled
+        .query_one(
+            "select count(*) from pg_prepared_statements where statement like 'with j as%'",
+            &[],
+        )
+        .await
+        .expect("count query should succeed")
+        .get(0);
+    assert_eq!(prepared, 1, "both claims should share one statement");
+
+    // A migration run by a newer worker.
+    client
+        .batch_execute(&format!(
+            "alter table \"{schema}\"._private_jobs add column added_later int"
+        ))
+        .await
+        .expect("adding a column should succeed");
+    assert_eq!(claim().await.expect("claiming should succeed").len(), 1);
+
+    pooled
+        .batch_execute("deallocate all")
+        .await
+        .expect("deallocate should succeed");
+    claim().await.expect_err("the statement no longer exists");
+    assert_eq!(claim().await.expect("claiming should recover").len(), 1);
+}
+
+#[tokio::test]
+async fn pooled_connections_renew_their_statements() {
+    let Some((client, schema)) = test_schema("renewed").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let config = std::env::var("DATABASE_URL").unwrap().parse().unwrap();
+    let pool = pgworker_db::job_pool(config, 1).expect("the pool should build");
+    let ids = task_ids(&client, &schema, &["greet"]).await;
+    let prepared_at = async || -> chrono::DateTime<chrono::Utc> {
+        let pooled = pool.get().await.expect("connecting should succeed");
+        pgworker_db::fetch_jobs(&pooled, &schema, "worker-1", &ids, 1, &[])
+            .await
+            .expect("claiming should succeed");
+        pooled
+            .query_one(
+                "select prepare_time from pg_prepared_statements where statement like 'with j as%'",
+                &[],
+            )
+            .await
+            .expect("there should be exactly one such statement")
+            .get(0)
+    };
+
+    let first = prepared_at().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(prepared_at().await > first);
+}

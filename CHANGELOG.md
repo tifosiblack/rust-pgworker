@@ -5,6 +5,20 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Added
+
+- `complete_job_batch_delay` removes completed jobs in batches, like graphile-worker's
+  `completeJobBatchDelay`. With the local queue, it multiplies the throughput of short tasks by
+  about 5. See [Batched completion](docs/configuration.md#batched-completion) for the trade-off.
+
+### Changed
+
+- The worker prepares its queries once per connection, which nearly doubles the number of jobs per
+  second. See the [benchmarks](docs/benchmarks.md).
+- **Breaking for library users**: `WorkerOptions` and `RuntimeOptions` have a new field,
+  `complete_job_batch_delay`. Code that lists every field must add it (`None` keeps the current
+  behaviour).
+
 ## 0.3.3
 
 ### Security

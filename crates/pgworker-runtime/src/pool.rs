@@ -6,15 +6,16 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deadpool_postgres::{Manager, Object, Pool};
+use deadpool_postgres::{Object, Pool};
 use futures_util::StreamExt;
 use pgworker_db::FailedJobSpec;
 use pgworker_types::{Job, WorkerError};
 use rand::RngExt;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_postgres::{AsyncMessage, NoTls};
 
+use crate::completion::{self, CompletedJob, Completer};
 use crate::events::{WorkerEvent, WorkerEvents};
 use crate::forbidden_flags::ForbiddenFlags;
 use crate::local_queue::{LocalQueue, LocalQueueOptions};
@@ -35,6 +36,11 @@ pub struct RuntimeOptions {
     /// from memory, instead of every slot claiming one job at a time directly from Postgres.
     /// `None` (the default) disables it, matching upstream's opt-in behaviour.
     pub local_queue: Option<LocalQueueOptions>,
+    /// How long to wait after a job succeeds for others to complete along with it, in one query
+    /// (graphile-worker's `completeJobBatchDelay`). Slots go on to their next job meanwhile. Zero
+    /// still groups the jobs that finish while the previous query runs. `None` (the default)
+    /// completes each job with its own query, before its slot takes another one.
+    pub complete_job_batch_delay: Option<Duration>,
     /// How long [`WorkerPool::graceful_shutdown`] waits for in-flight jobs to finish before
     /// escalating to a forceful shutdown. Matches upstream's `gracefulShutdownAbortTimeout`
     /// (default 5s).
@@ -56,6 +62,7 @@ impl Default for RuntimeOptions {
             poll_interval: Duration::from_millis(2000),
             forbidden_flags: ForbiddenFlags::default(),
             local_queue: None,
+            complete_job_batch_delay: None,
             graceful_shutdown_timeout: Duration::from_secs(5),
             stale_lock_min_interval: Duration::from_secs(8 * 60),
             stale_lock_max_interval: Duration::from_secs(10 * 60),
@@ -72,6 +79,7 @@ pub struct WorkerPool {
     graceful_tx: watch::Sender<bool>,
     forceful_tx: watch::Sender<bool>,
     shared: Arc<SlotContext>,
+    /// The polling slots, and the task completing their jobs if that is batched.
     slot_handles: Vec<JoinHandle<()>>,
     aux_handles: Vec<JoinHandle<()>>,
     graceful_shutdown_timeout: Duration,
@@ -91,11 +99,7 @@ impl WorkerPool {
             ));
         }
 
-        let manager = Manager::new(pg_config.clone(), NoTls);
-        let pool = Pool::builder(manager)
-            .max_size(options.max_pool_size.max(1))
-            .build()
-            .map_err(|e| WorkerError::Config(format!("failed to build connection pool: {e}")))?;
+        let pool = pgworker_db::job_pool(pg_config.clone(), options.max_pool_size)?;
 
         let identifiers = tasks.identifiers();
         let task_ids: Vec<i32> = {
@@ -117,7 +121,7 @@ impl WorkerPool {
         let mut aux_handles = vec![tokio::spawn(run_listener(
             pg_config,
             options.schema.clone(),
-            wake_tx,
+            wake_tx.clone(),
             graceful_rx.clone(),
         ))];
         aux_handles.push(tokio::spawn(run_stale_lock_sweep(
@@ -129,13 +133,31 @@ impl WorkerPool {
             events.clone(),
         )));
 
-        // When local-queue mode is enabled, every job claimed by the pool is locked under this
-        // single shared id (not each slot's own id), since the claim itself happens in one
-        // shared batch fetch rather than per slot.
+        // With the local queue or batched completion, every job claimed by the pool is locked under
+        // this single shared id (not each slot's own id), since one query claims or completes the
+        // jobs of several slots.
+        let shared_id = (options.local_queue.is_some()
+            || options.complete_job_batch_delay.is_some())
+        .then(random_worker_id);
         let local_queue = options
             .local_queue
             .as_ref()
-            .map(|_| Arc::new(LocalQueue::new(random_worker_id())));
+            .and(shared_id.clone())
+            .map(|id| Arc::new(LocalQueue::new(id)));
+        let completer =
+            options
+                .complete_job_batch_delay
+                .zip(shared_id.clone())
+                .map(|(delay, worker_id)| Completer {
+                    pool: pool.clone(),
+                    schema: options.schema.clone(),
+                    worker_id,
+                    delay,
+                    events: events.clone(),
+                    wake_tx,
+                    graceful_rx: graceful_rx.clone(),
+                    forceful_rx: forceful_rx.clone(),
+                });
 
         let concurrency = options.concurrency.max(1);
         let graceful_shutdown_timeout = options.graceful_shutdown_timeout;
@@ -147,13 +169,18 @@ impl WorkerPool {
             local_queue,
             events: events.clone(),
         });
+        let (completed_tx, completer) = match completer {
+            Some(completer) => {
+                let (tx, rx) = completion::channel();
+                (Some(tx), Some(tokio::spawn(completer.run(rx))))
+            }
+            None => (None, None),
+        };
         let slot_handles = (0..concurrency)
             .map(|_| {
                 let slot = Slot {
-                    worker_id: match &shared.local_queue {
-                        Some(queue) => queue.worker_id().to_string(),
-                        None => random_worker_id(),
-                    },
+                    worker_id: shared_id.clone().unwrap_or_else(random_worker_id),
+                    completed_tx: completed_tx.clone(),
                     shared: Arc::clone(&shared),
                     wake_rx: wake_rx.clone(),
                     graceful_rx: graceful_rx.clone(),
@@ -161,6 +188,8 @@ impl WorkerPool {
                 };
                 tokio::spawn(slot.run())
             })
+            // It stops after the slots, so waiting for them all includes it.
+            .chain(completer)
             .collect();
 
         let _ = events.send(WorkerEvent::PoolCreated);
@@ -299,8 +328,10 @@ enum Claim {
 /// One polling slot, processing at most one job at a time.
 struct Slot {
     shared: Arc<SlotContext>,
-    /// The id this slot's jobs are locked under: its own, or the local queue's shared one.
+    /// The id this slot's jobs are locked under: its own, or the one shared by the pool.
     worker_id: String,
+    /// Where successful jobs go if completing them is batched.
+    completed_tx: Option<mpsc::Sender<CompletedJob>>,
     wake_rx: watch::Receiver<()>,
     graceful_rx: watch::Receiver<bool>,
     forceful_rx: watch::Receiver<bool>,
@@ -395,6 +426,7 @@ impl Slot {
         let job_id = job.id;
         let attempts = job.attempts;
         let max_attempts = job.max_attempts;
+        let completed = CompletedJob::from(&job);
         self.shared.emit(WorkerEvent::JobClaimed {
             job_id,
             task_identifier: job.task_identifier.clone(),
@@ -423,7 +455,10 @@ impl Slot {
 
         match result {
             Ok(()) => {
-                if self.complete(job_id).await {
+                if let Some(completed_tx) = &self.completed_tx {
+                    // The receiver outlives every slot, so this cannot fail.
+                    let _ = completed_tx.send(completed).await;
+                } else if self.complete(job_id).await {
                     self.shared.emit(WorkerEvent::JobSuccess { job_id });
                 }
             }

@@ -743,6 +743,7 @@ name = "pgworker-db"
 version = "0.3.3"
 dependencies = [
  "chrono",
+ "deadpool-postgres",
  "pgworker-migrate",
  "pgworker-types",
  "postgres-types",

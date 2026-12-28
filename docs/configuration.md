@@ -100,6 +100,28 @@ let options = WorkerOptions::new("postgres:///my_db", tasks).local_queue(LocalQu
 Disabled (`None`) by default, matching upstream's opt-in behaviour; see [Events](events.md) for
 the lifecycle events it emits.
 
+### Batched completion
+
+`complete_job_batch_delay`, matching upstream's `completeJobBatchDelay`, removes successful jobs from
+the database in batches of up to 100, waiting this long after the first one for others to join it.
+Even `Duration::ZERO` helps: the jobs that finish while one query runs are grouped into the next one.
+Under high throughput with short tasks, use it along with the local queue:
+
+```rust,no_run
+# use pgworker::{LocalQueueOptions, TaskList, WorkerOptions};
+# use std::time::Duration;
+# let tasks = TaskList::new();
+let options = WorkerOptions::new("postgres:///my_db", tasks)
+    .local_queue(LocalQueueOptions::default())
+    .complete_job_batch_delay(Duration::ZERO);
+```
+
+A slot takes its next job without waiting for the previous one to be recorded. If the worker crashes
+in between, the jobs of the pending batches stay locked for up to 4 hours, then **run again**. A
+normal shutdown completes them first, and a failed query is retried.
+
+Disabled (`None`) by default, matching upstream. `run_once` ignores it, as it does the local queue.
+
 ## Entry points
 
 - `pgworker::run(options)` — starts the worker pool (and cron scheduler, if `options.crontab` is

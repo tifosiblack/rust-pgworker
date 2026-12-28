@@ -208,15 +208,17 @@ pub async fn run_once(options: WorkerOptions) -> Result<(), WorkerError> {
     }
     drop(client);
 
-    let mut handles = Vec::with_capacity(options.concurrency.max(1) as usize);
-    for _ in 0..options.concurrency.max(1) {
-        let pg_config = pg_config.clone();
+    let concurrency = options.concurrency.max(1);
+    let pool = pgworker_db::job_pool(pg_config, concurrency as usize)?;
+    let mut handles = Vec::with_capacity(concurrency as usize);
+    for _ in 0..concurrency {
+        let pool = pool.clone();
         let schema = options.schema.clone();
         let tasks = options.tasks.clone();
         let task_ids = task_ids.clone();
         let forbidden_flags = options.forbidden_flags.clone();
         handles.push(tokio::spawn(async move {
-            drain_until_empty(pg_config, schema, tasks, task_ids, forbidden_flags).await
+            drain_until_empty(pool, schema, tasks, task_ids, forbidden_flags).await
         }));
     }
 
@@ -229,7 +231,7 @@ pub async fn run_once(options: WorkerOptions) -> Result<(), WorkerError> {
 }
 
 async fn drain_until_empty(
-    pg_config: tokio_postgres::Config,
+    pool: deadpool_postgres::Pool,
     schema: String,
     tasks: TaskList,
     task_ids: Vec<i32>,
@@ -238,9 +240,11 @@ async fn drain_until_empty(
     use rand::RngExt;
 
     let worker_id = format!("worker-{:016x}", rand::rng().random::<u64>());
-    let client = connect(&pg_config).await?;
-
     loop {
+        let client = pool
+            .get()
+            .await
+            .map_err(|e| WorkerError::Database(e.to_string()))?;
         let flags = forbidden_flags.resolve().await;
         let mut jobs =
             pgworker_db::fetch_jobs(&client, &schema, &worker_id, &task_ids, 1, &flags).await?;

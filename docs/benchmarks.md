@@ -1,44 +1,45 @@
 # Benchmarks
 
-rust-pgworker 0.3.3 against graphile-worker 0.18.1, on the same machine and the same PostgreSQL
-server. In short, **graphile-worker processes more jobs per second, and rust-pgworker uses less
-memory**:
+rust-pgworker, at the version of this page, against graphile-worker 0.18.1, on the same machine and
+the same PostgreSQL server. In short, **both process jobs at a similar speed, and rust-pgworker uses
+less memory**:
 
-- With default settings, graphile-worker runs 2 to 2.3 times as many jobs per second.
-- With batching (the [local queue](local-queue.md)), it runs 4.6 times as many, and 7.2 times as
-  many with four processes.
-- A rust-pgworker process peaks at 5 to 10 MiB, against 91 to 116 MiB. With tasks written for
+- With default settings, rust-pgworker runs 77% to 88% as many jobs per second as graphile-worker.
+- With batching (the [local queue](local-queue.md) and
+  [batched completion](configuration.md#batched-completion)), it runs 5% more, and 13% more with
+  four processes.
+- A rust-pgworker process peaks at 6 to 9 MiB, against 95 to 112 MiB. With tasks written for
   Node.js, it is 56 to 58 MiB, Node.js included.
-- An idle worker starts a new job in about 2 ms with rust-pgworker and 1.3 ms with graphile-worker.
+- An idle worker of either kind starts a new job in about 1.1 ms.
 
-The jobs of this benchmark do nothing, so it measures only the overhead of the queue: 0.3 to 0.8 ms
+The jobs of this benchmark do nothing, so it measures only the overhead of the queue: 0.3 to 0.4 ms
 per job, one job at a time. When tasks take tens of milliseconds or more, their own duration
 dominates.
 
 ## Throughput
 
-Median of 5 runs. "Batching" is a local queue of 500 jobs, with a refetch delay of 10 ms. For
-graphile-worker, it also sets `completeJobBatchDelay: 0`, as its own `perfTest/` does.
+Median of 5 runs. "Batching" is a local queue of 500 jobs, with a refetch delay of 10 ms, and a
+batch delay of 0 for completed jobs, as in graphile-worker's own `perfTest/`.
 "4 × 10" is 4 processes with 10 concurrent jobs each.
 
 | Scenario | Worker | Jobs/s | min–max | CPU per job (µs) | Peak memory (MiB) |
 |---|---|---:|---:|---:|---:|
-| 1 job at a time | graphile-worker | 3,250 | 3,199–3,499 | 144 | 96 |
-| 1 job at a time | rust-pgworker, Rust tasks | 1,385 | 1,338–1,422 | 46 | 5 |
-| 1 job at a time | rust-pgworker, Node.js tasks | 1,220 | 1,195–1,247 | 134 | 56 |
-| 10 concurrent jobs | graphile-worker | 10,148 | 9,742–10,740 | 80 | 91 |
-| 10 concurrent jobs | rust-pgworker, Rust tasks | 4,464 | 4,428–4,479 | 61 | 6 |
-| 10 concurrent jobs | rust-pgworker, Node.js tasks | 3,909 | 3,905–3,934 | 118 | 57 |
-| 24 concurrent jobs | graphile-worker | 10,492 | 10,363–10,510 | 82 | 104 |
-| 24 concurrent jobs | rust-pgworker, Rust tasks | 5,258 | 5,245–5,335 | 45 | 7 |
-| 24 concurrent jobs | rust-pgworker, Node.js tasks | 4,849 | 4,786–4,992 | 85 | 58 |
-| 24, batching | graphile-worker | 76,860 | 74,556–77,342 | 11 | 116 |
-| 24, batching | rust-pgworker, Rust tasks | 16,558 | 16,397–16,583 | 19 | 10 |
-| 4 × 10, batching | graphile-worker | 139,967 | 129,405–144,447 | 12 | 453 |
-| 4 × 10, batching | rust-pgworker, Rust tasks | 19,451 | 17,843–19,575 | 22 | 36 |
+| 1 job at a time | graphile-worker | 3,242 | 3,127–3,312 | 148 | 95 |
+| 1 job at a time | rust-pgworker, Rust tasks | 2,821 | 2,810–3,017 | 42 | 6 |
+| 1 job at a time | rust-pgworker, Node.js tasks | 2,334 | 2,232–2,384 | 116 | 56 |
+| 10 concurrent jobs | graphile-worker | 10,210 | 9,982–10,415 | 82 | 101 |
+| 10 concurrent jobs | rust-pgworker, Rust tasks | 7,853 | 7,786–7,918 | 50 | 6 |
+| 10 concurrent jobs | rust-pgworker, Node.js tasks | 6,596 | 6,547–6,615 | 101 | 57 |
+| 24 concurrent jobs | graphile-worker | 10,490 | 10,137–10,682 | 80 | 107 |
+| 24 concurrent jobs | rust-pgworker, Rust tasks | 9,277 | 9,206–9,313 | 39 | 7 |
+| 24 concurrent jobs | rust-pgworker, Node.js tasks | 8,264 | 8,182–8,300 | 76 | 58 |
+| 24, batching | graphile-worker | 77,637 | 75,598–77,831 | 11 | 112 |
+| 24, batching | rust-pgworker, Rust tasks | 81,268 | 80,859–83,324 | 4 | 9 |
+| 4 × 10, batching | graphile-worker | 146,684 | 143,943–149,781 | 11 | 442 |
+| 4 × 10, batching | rust-pgworker, Rust tasks | 165,119 | 156,547–165,814 | 2 | 35 |
 
 CPU time and memory are those of the worker processes, startup included, without PostgreSQL. The CLI,
-which runs the Node.js tasks, has no option for the local queue.
+which runs the Node.js tasks, has no option for batching.
 
 ## Latency
 
@@ -47,34 +48,33 @@ Time from just before the call to `add_job` to the start of the task, on an idle
 
 | Scenario | Worker | p50 (ms) | p95 (ms) | p99 (ms) |
 |---|---|---:|---:|---:|
-| 10 concurrent jobs | graphile-worker | 1.25 | 1.62 | 1.96 |
-| 10 concurrent jobs | rust-pgworker, Rust tasks | 1.93 | 2.41 | 2.68 |
-| 10 concurrent jobs | rust-pgworker, Node.js tasks | 2.08 | 2.48 | 2.72 |
-| 10, batching | graphile-worker | 1.25 | 1.59 | 1.76 |
-| 10, batching | rust-pgworker, Rust tasks | 6.72 | 12.34 | 12.75 |
+| 10 concurrent jobs | graphile-worker | 1.12 | 1.49 | 1.69 |
+| 10 concurrent jobs | rust-pgworker, Rust tasks | 1.15 | 1.55 | 2.00 |
+| 10 concurrent jobs | rust-pgworker, Node.js tasks | 1.23 | 1.61 | 1.97 |
+| 10, batching | graphile-worker | 1.15 | 1.53 | 1.72 |
+| 10, batching | rust-pgworker, Rust tasks | 6.44 | 11.77 | 12.47 |
 
 With batching, rust-pgworker waits out the refetch delay (here 10 ms, by default 1 s) after each
 fetch that found nothing, even when a new job is announced.
 
-## Where the difference comes from
+## What makes the difference
 
-Turning features of graphile-worker off, one at a time, brings it close to rust-pgworker (jobs per
-second, median of 3 runs):
+Jobs per second of rust-pgworker 0.3.3, which had neither of the following, measured the same way:
 
-| Worker | 1 job at a time | 10 concurrent jobs | 24, batching |
-|---|---:|---:|---:|
-| graphile-worker | 3,180 | 9,982 | 76,381 |
-| … without prepared statements | 1,685 | 5,066 | 72,980 |
-| … without batched completion | 3,214 | 10,145 | 25,555 |
-| … without either | 1,657 | 5,088 | 21,752 |
-| rust-pgworker, Rust tasks | 1,307 | 4,378 | 16,259 |
+| Rust tasks | 0.3.3 | Now |
+|---|---:|---:|
+| 1 job at a time | 1,385 | 2,821 |
+| 10 concurrent jobs | 4,464 | 7,853 |
+| 24 concurrent jobs | 5,258 | 9,277 |
+| 24, batching | 16,558 | 81,268 |
+| 4 × 10, batching | 19,451 | 165,119 |
 
-- **Prepared statements**: graphile-worker prepares its queries once per connection. rust-pgworker
-  sends their text for each job, so PostgreSQL parses and plans them again every time. This accounts
-  for most of the difference without batching.
-- **Batched completion**: graphile-worker can delete many completed jobs with one query
-  (`completeJobBatchDelay`). rust-pgworker always uses one query per job, even with the local queue.
-  This accounts for most of the difference with batching.
+- **Prepared statements**: the queries run for every job are prepared once per connection, instead
+  of being parsed and planned again each time. They are prepared again every second, because
+  PostgreSQL otherwise keeps a plan made for an empty queue, which is very slow after many jobs are
+  added at once.
+- **Batched completion**: with `complete_job_batch_delay`, one query removes up to 100 completed
+  jobs.
 
 ## Method
 

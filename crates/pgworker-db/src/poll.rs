@@ -10,9 +10,8 @@
 //! `getJobs`/`batchCompleteJobs`/`batchFailJobs`/`returnJobs`/`resetLockedAt` (see `src/sql/*.ts`
 //! upstream) function-for-function.
 //!
-//! The statements run once per job use tokio-postgres's `*_typed` methods: with the parameter types
-//! given up front, each takes a single round trip instead of the three (prepare, execute, close)
-//! that `query`/`execute` need when handed SQL text.
+//! The statements run for every job go through [`JobConnection`], which prepares them once per pooled
+//! connection.
 
 use std::collections::HashMap;
 
@@ -20,7 +19,7 @@ use pgworker_types::{Job, WorkerError};
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::{raw_job_into_job, row_to_raw_job};
+use crate::{JobConnection, raw_job_into_job, row_to_raw_job};
 
 /// Ensures every identifier in `identifiers` has a row in `_private_tasks`, then returns the
 /// full `task_id -> identifier` map for them (needed both to build the `task_id = any($..)` filter
@@ -81,7 +80,7 @@ pub async fn register_tasks(
 /// worker's [`register_tasks`] call returned); `forbidden_flags`, if non-empty, excludes jobs
 /// whose `flags` intersect it.
 pub async fn fetch_jobs(
-    client: &tokio_postgres::Client,
+    client: &impl JobConnection,
     schema: &str,
     worker_id: &str,
     task_ids: &[i32],
@@ -107,6 +106,8 @@ pub async fn fetch_jobs(
     };
     let j_cte_name = if batch_size > 1 { "j_raw" } else { "j" };
 
+    // The columns are listed because a prepared statement stops working if its result changes, which
+    // `select *` would do whenever a migration adds a column.
     let text = format!(
         "with {j_cte_name} as (
   select jobs.job_queue_id, jobs.priority, jobs.run_at, jobs.id
@@ -144,7 +145,10 @@ pub async fn fetch_jobs(
     where jobs.id = j.id
     returning jobs.*
 )
-select locked.*, tasks.identifier as task_identifier, job_queues.queue_name as queue_name
+select locked.id, locked.task_id, locked.job_queue_id, locked.payload, locked.run_at,
+  locked.attempts, locked.max_attempts, locked.last_error, locked.created_at, locked.key,
+  locked.priority, locked.flags,
+  tasks.identifier as task_identifier, job_queues.queue_name as queue_name
 from locked
 left join \"{schema}\"._private_tasks as tasks on tasks.id = locked.task_id
 left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = locked.job_queue_id"
@@ -156,7 +160,7 @@ left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = lock
         params.push((&forbidden_flags, Type::TEXT_ARRAY));
     }
     let rows = client
-        .query_typed(&text, &params)
+        .query_job(&text, &params)
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
 
@@ -180,7 +184,7 @@ left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = lock
 /// which worker (if any) holds the lock, for admin tooling. This one is the runtime's own
 /// claim-and-release protocol, scoped to the calling worker's own lock.
 pub async fn batch_complete_jobs(
-    client: &tokio_postgres::Client,
+    client: &impl JobConnection,
     schema: &str,
     worker_id: &str,
     job_ids: &[i64],
@@ -189,7 +193,7 @@ pub async fn batch_complete_jobs(
         return Ok(());
     }
     client
-        .execute_typed(
+        .execute_job(
             &format!(
                 "with j as (
   delete from \"{schema}\"._private_jobs as jobs
@@ -231,7 +235,7 @@ pub struct FailedJobSpec {
 /// upstream's "permanently failed" semantics — there is no separate SQL path for that case.
 /// Reproduces upstream's `batchFailJobs`.
 pub async fn fail_jobs(
-    client: &tokio_postgres::Client,
+    client: &impl JobConnection,
     schema: &str,
     worker_id: &str,
     specs: &[FailedJobSpec],
@@ -260,7 +264,7 @@ pub async fn fail_jobs(
     .map_err(|e| WorkerError::Database(e.to_string()))?;
 
     client
-        .execute_typed(
+        .execute_job(
             &format!(
                 "with j as (
 update \"{schema}\"._private_jobs as jobs
@@ -292,7 +296,7 @@ where job_queues.id = j.job_queue_id and job_queues.locked_by = $1::text"
 /// before it could report success or failure, so the job can be picked up elsewhere without being
 /// penalised. Reproduces upstream's `returnJobs`.
 pub async fn return_jobs(
-    client: &tokio_postgres::Client,
+    client: &impl JobConnection,
     schema: &str,
     worker_id: &str,
     job_ids: &[i64],
@@ -301,7 +305,7 @@ pub async fn return_jobs(
         return Ok(());
     }
     client
-        .execute_typed(
+        .execute_job(
             &format!(
                 "with j as (
 update \"{schema}\"._private_jobs as jobs
