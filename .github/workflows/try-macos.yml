@@ -1,0 +1,22 @@
+name: Try macOS arm64 cross-compilation
+on:
+  push:
+    branches: [claude/try-macos-arm64]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      BINARY: target/aarch64-apple-darwin/release/pgworker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - run: cargo build --release --locked -p pgworker-cli --target aarch64-apple-darwin
+      - run: |
+          lipo "$BINARY" -verify_arch arm64
+          codesign --verify --verbose "$BINARY"
+          file "$BINARY"
