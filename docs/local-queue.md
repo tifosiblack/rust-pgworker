@@ -27,6 +27,9 @@ before it is released back to the database uncounted (emitting
 [`WorkerEvent::LocalQueueJobExpired`](events.md)); `refetch_delay` is the minimum time between two
 refills that both found nothing to claim, so an idle worker doesn't hammer the database.
 
+The local queue only groups the queries that claim jobs. To group those that complete them too, which
+matters more, also set [`complete_job_batch_delay`](configuration.md#batched-completion).
+
 ## Trade-offs (identical to graphile-worker)
 
 - More jobs are locked than are actively being worked on.

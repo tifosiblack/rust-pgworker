@@ -53,6 +53,7 @@ fn options_for(schema: &str) -> RuntimeOptions {
         poll_interval: Duration::from_millis(50),
         forbidden_flags: ForbiddenFlags::default(),
         local_queue: None,
+        complete_job_batch_delay: None,
         graceful_shutdown_timeout: Duration::from_secs(5),
         // Keep the sweep out of the way; it is not under test here.
         stale_lock_min_interval: Duration::from_secs(3600),
@@ -452,6 +453,7 @@ fn default_options_match_the_documented_defaults() {
     assert_eq!(options.stale_lock_max_interval, Duration::from_secs(600));
     assert_eq!(options.max_pool_size, 10);
     assert!(options.local_queue.is_none());
+    assert!(options.complete_job_batch_delay.is_none());
 
     let local_queue = LocalQueueOptions::default();
     assert_eq!(local_queue.size, 10);
@@ -859,4 +861,199 @@ async fn shutdown_returns_jobs_still_waiting_in_the_local_queue() {
         locked, 0,
         "every job should be unlocked, with its attempt uncounted"
     );
+}
+
+async fn count_jobs(client: &tokio_postgres::Client, schema: &str) -> i64 {
+    client
+        .query_one(&format!("select count(*) from \"{schema}\".jobs"), &[])
+        .await
+        .expect("count query should succeed")
+        .get(0)
+}
+
+/// Makes the database reject the deletion of any job, so of any completed one.
+async fn refuse_completion(client: &tokio_postgres::Client, schema: &str) {
+    client
+        .batch_execute(&format!(
+            "create function \"{schema}\".refuse() returns trigger language plpgsql as
+               $$ begin raise exception 'refused'; end; $$;
+             create trigger refuse_complete before delete on \"{schema}\"._private_jobs
+               for each row execute function \"{schema}\".refuse();"
+        ))
+        .await
+        .expect("installing the trigger should succeed");
+}
+
+#[tokio::test]
+async fn batched_completion_removes_many_jobs_with_one_query() {
+    const JOBS: usize = 50;
+    let Some((client, config, schema)) = test_schema("batched_completion").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    client
+        .batch_execute(&format!(
+            "create table \"{schema}\".deletions (at timestamptz default now());
+             create function \"{schema}\".log_deletion() returns trigger language plpgsql as
+               $$ begin insert into \"{schema}\".deletions default values; return null; end; $$;
+             create trigger log_deletion after delete on \"{schema}\"._private_jobs
+               for each statement execute function \"{schema}\".log_deletion();"
+        ))
+        .await
+        .expect("installing the trigger should succeed");
+    for _ in 0..JOBS {
+        pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+            .await
+            .expect("add_job should succeed");
+    }
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let ran_clone = ran.clone();
+    let tasks = TaskList::new().task("greet", move |_job| {
+        ran_clone.fetch_add(1, Ordering::SeqCst);
+        async { Ok(()) }
+    });
+    let mut options = options_for(&schema);
+    options.concurrency = 4;
+    options.complete_job_batch_delay = Some(Duration::from_millis(500));
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+    for _ in 0..JOBS {
+        wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+    }
+    pool.graceful_shutdown().await;
+
+    assert_eq!(ran.load(Ordering::SeqCst), JOBS);
+    assert_eq!(count_jobs(&client, &schema).await, 0);
+    let queries: i64 = client
+        .query_one(&format!("select count(*) from \"{schema}\".deletions"), &[])
+        .await
+        .expect("count query should succeed")
+        .get(0);
+    assert!(queries < 10, "{JOBS} jobs took {queries} queries");
+}
+
+#[tokio::test]
+async fn graceful_shutdown_completes_the_pending_batch_without_waiting() {
+    let Some((client, config, schema)) = test_schema("batched_shutdown").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+
+    let ran = Arc::new(tokio::sync::Notify::new());
+    let ran_clone = ran.clone();
+    let tasks = TaskList::new().task("greet", move |_job| {
+        ran_clone.notify_one();
+        async { Ok(()) }
+    });
+    let mut options = options_for(&schema);
+    options.complete_job_batch_delay = Some(Duration::from_secs(60));
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+    tokio::time::timeout(Duration::from_secs(5), ran.notified())
+        .await
+        .expect("the job should have run");
+    assert_eq!(count_jobs(&client, &schema).await, 1);
+
+    tokio::time::timeout(Duration::from_secs(3), pool.graceful_shutdown())
+        .await
+        .expect("shutdown should not wait for the batch delay");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+    assert_eq!(count_jobs(&client, &schema).await, 0);
+}
+
+#[tokio::test]
+async fn batched_completion_lets_the_next_job_of_a_named_queue_start() {
+    let Some((client, config, schema)) = test_schema("batched_queue").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    for _ in 0..3 {
+        let spec = JobSpec {
+            queue_name: Some("serial".to_string()),
+            ..JobSpec::new("greet")
+        };
+        pgworker_db::add_job(&client, &schema, &spec)
+            .await
+            .expect("add_job should succeed");
+    }
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.concurrency = 2;
+    // Long enough that only a wake-up can start the next job during the test.
+    options.poll_interval = Duration::from_secs(60);
+    options.complete_job_batch_delay = Some(Duration::from_millis(50));
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+    for _ in 0..3 {
+        wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+    }
+    pool.graceful_shutdown().await;
+}
+
+#[tokio::test]
+async fn batched_completion_is_retried_after_an_error() {
+    let Some((client, config, schema)) = test_schema("batched_retry").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    refuse_completion(&client, &schema).await;
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.complete_job_batch_delay = Some(Duration::ZERO);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+    wait_for_event(&mut events, |e| is_error_from(e, "batch_complete_jobs")).await;
+
+    client
+        .batch_execute(&format!(
+            "drop trigger refuse_complete on \"{schema}\"._private_jobs"
+        ))
+        .await
+        .expect("dropping the trigger should succeed");
+    wait_for_event(&mut events, |e| matches!(e, WorkerEvent::JobSuccess { .. })).await;
+    pool.graceful_shutdown().await;
+    assert_eq!(count_jobs(&client, &schema).await, 0);
+}
+
+#[tokio::test]
+async fn shutdown_gives_up_on_a_batch_the_database_refuses() {
+    let Some((client, config, schema)) = test_schema("batched_give_up").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    refuse_completion(&client, &schema).await;
+    pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+        .await
+        .expect("add_job should succeed");
+
+    let tasks = TaskList::new().task("greet", |_job| async { Ok(()) });
+    let mut options = options_for(&schema);
+    options.complete_job_batch_delay = Some(Duration::ZERO);
+    options.graceful_shutdown_timeout = Duration::from_millis(500);
+    let pool = WorkerPool::spawn(config, tasks, options)
+        .await
+        .expect("pool should spawn");
+    let mut events = pool.events();
+    wait_for_event(&mut events, |e| is_error_from(e, "batch_complete_jobs")).await;
+
+    tokio::time::timeout(Duration::from_secs(5), pool.graceful_shutdown())
+        .await
+        .expect("shutdown should not wait for every retry");
 }

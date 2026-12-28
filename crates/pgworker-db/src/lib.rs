@@ -9,12 +9,14 @@
 //! reimplemented here.
 
 mod admin;
+mod connection;
 mod poll;
 
 pub use admin::{
     CleanupTask, RescheduleOptions, cleanup, complete_jobs, force_unlock_workers,
     permanently_fail_jobs, reschedule_jobs,
 };
+pub use connection::{JobConnection, Params, job_pool};
 pub use poll::{
     FailedJobSpec, batch_complete_jobs, fail_jobs, fetch_jobs, register_tasks, reset_locked_at,
     return_jobs,

@@ -3,6 +3,7 @@
 //! See `PLAN.md` §6 for the behaviour this must reproduce from graphile-worker.
 
 pub mod backoff;
+mod completion;
 mod events;
 mod forbidden_flags;
 mod local_queue;
