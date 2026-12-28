@@ -18,8 +18,8 @@ pub use admin::{
 };
 pub use connection::{JobConnection, Params, job_pool};
 pub use poll::{
-    FailedJobSpec, batch_complete_jobs, fail_jobs, fetch_jobs, register_tasks, reset_locked_at,
-    return_jobs,
+    FailedJobSpec, batch_complete_contended_jobs, batch_complete_jobs, complete_and_fetch_job,
+    complete_unqueued_job, fail_jobs, fetch_jobs, register_tasks, reset_locked_at, return_jobs,
 };
 
 use std::collections::{HashMap, HashSet};

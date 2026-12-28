@@ -13,10 +13,11 @@
 //! The statements run for every job go through [`JobConnection`], which prepares them once per pooled
 //! connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pgworker_types::{Job, WorkerError};
 use serde_json::Value;
+use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::{JobConnection, raw_job_into_job, row_to_raw_job};
@@ -88,6 +89,72 @@ pub async fn fetch_jobs(
     forbidden_flags: &[String],
 ) -> Result<Vec<Job>, WorkerError> {
     let has_flags = !forbidden_flags.is_empty();
+    let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
+        vec![(&worker_id, Type::TEXT), (&task_ids, Type::INT4_ARRAY)];
+    if has_flags {
+        params.push((&forbidden_flags, Type::TEXT_ARRAY));
+    }
+    let rows = client
+        .query_job(&fetch_jobs_sql(schema, batch_size, has_flags), &params)
+        .await
+        .map_err(|e| WorkerError::Database(e.to_string()))?;
+    Ok(rows.iter().map(row_to_claimed_job).collect())
+}
+
+fn row_to_claimed_job(row: &Row) -> Job {
+    let raw = row_to_raw_job(row);
+    raw_job_into_job(raw, row.get("task_identifier"), row.get("queue_name"))
+}
+
+/// Completes a job that is not in a named queue, then claims the next one, in one transaction and
+/// one round trip: this writes to disk once instead of twice. If it fails, neither happened.
+pub async fn complete_and_fetch_job(
+    client: &deadpool_postgres::Client,
+    schema: &str,
+    worker_id: &str,
+    completed_id: i64,
+    task_ids: &[i32],
+    forbidden_flags: &[String],
+) -> Result<Option<Job>, WorkerError> {
+    let has_flags = !forbidden_flags.is_empty();
+    let mut types = vec![Type::TEXT, Type::INT4_ARRAY];
+    let mut params: Vec<&(dyn ToSql + Sync)> = vec![&worker_id, &task_ids];
+    if has_flags {
+        types.push(Type::TEXT_ARRAY);
+        params.push(&forbidden_flags);
+    }
+
+    let result = async {
+        // Prepared beforehand, so that the four statements below are sent at once, in order.
+        let complete = client
+            .prepare_typed_cached(&complete_unqueued_job_sql(schema), &[Type::INT8])
+            .await?;
+        let fetch = client
+            .prepare_typed_cached(&fetch_jobs_sql(schema, 1, has_flags), &types)
+            .await?;
+        let completed_params: [&(dyn ToSql + Sync); 1] = [&completed_id];
+        // These must remain two statements, in this order: see `batch_complete_contended_jobs`.
+        let (begun, completed, fetched, committed) = tokio::join!(
+            biased;
+            client.batch_execute("begin"),
+            client.execute(&complete, &completed_params),
+            client.query_opt(&fetch, &params),
+            client.batch_execute("commit"),
+        );
+        begun?;
+        completed?;
+        let fetched = fetched?;
+        committed?;
+        Ok(fetched)
+    }
+    .await;
+    result
+        .inspect_err(|_| client.statement_cache.clear())
+        .map(|row| row.as_ref().map(row_to_claimed_job))
+        .map_err(|e: tokio_postgres::Error| WorkerError::Database(e.to_string()))
+}
+
+fn fetch_jobs_sql(schema: &str, batch_size: i32, has_flags: bool) -> String {
     let flags_clause = if has_flags {
         "and ((flags ?| $3::text[]) is not true)"
     } else {
@@ -108,7 +175,7 @@ pub async fn fetch_jobs(
 
     // The columns are listed because a prepared statement stops working if its result changes, which
     // `select *` would do whenever a migration adds a column.
-    let text = format!(
+    format!(
         "with {j_cte_name} as (
   select jobs.job_queue_id, jobs.priority, jobs.run_at, jobs.id
     from \"{schema}\"._private_jobs as jobs
@@ -152,25 +219,25 @@ select locked.id, locked.task_id, locked.job_queue_id, locked.payload, locked.ru
 from locked
 left join \"{schema}\"._private_tasks as tasks on tasks.id = locked.task_id
 left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = locked.job_queue_id"
-    );
+    )
+}
 
-    let mut params: Vec<(&(dyn ToSql + Sync), Type)> =
-        vec![(&worker_id, Type::TEXT), (&task_ids, Type::INT4_ARRAY)];
-    if has_flags {
-        params.push((&forbidden_flags, Type::TEXT_ARRAY));
-    }
-    let rows = client
-        .query_job(&text, &params)
+/// Deletes one completed job that is not in a named queue. [`batch_complete_jobs`] works for any
+/// job, but this is faster. Matches the queue-less case of upstream's `batchCompleteJobs`.
+pub async fn complete_unqueued_job(
+    client: &impl JobConnection,
+    schema: &str,
+    job_id: i64,
+) -> Result<(), WorkerError> {
+    client
+        .execute_job(&complete_unqueued_job_sql(schema), &[(&job_id, Type::INT8)])
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
+    Ok(())
+}
 
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let raw = row_to_raw_job(row);
-            raw_job_into_job(raw, row.get("task_identifier"), row.get("queue_name"))
-        })
-        .collect())
+fn complete_unqueued_job_sql(schema: &str) -> String {
+    format!("delete from \"{schema}\"._private_jobs where id = $1::bigint")
 }
 
 /// Deletes the given completed jobs (which must currently be locked by `worker_id`) and releases
@@ -183,6 +250,9 @@ left join \"{schema}\"._private_job_queues as job_queues on job_queues.id = lock
 /// `pgworker_db::admin::complete_jobs`): that one operates on arbitrary job ids regardless of
 /// which worker (if any) holds the lock, for admin tooling. This one is the runtime's own
 /// claim-and-release protocol, scoped to the calling worker's own lock.
+///
+/// Given several jobs while other connections claim jobs one at a time, this may well wait until
+/// Postgres detects a deadlock (1 second by default): use [`batch_complete_contended_jobs`] then.
 pub async fn batch_complete_jobs(
     client: &impl JobConnection,
     schema: &str,
@@ -210,6 +280,57 @@ where job_queues.id = j.job_queue_id and job_queues.locked_by = $2::text"
         )
         .await
         .map_err(|e| WorkerError::Database(e.to_string()))?;
+    Ok(())
+}
+
+/// Like [`batch_complete_jobs`], without its risk of a deadlock, but slower.
+///
+/// Despite its `skip locked`, the query claiming jobs can wait for a transaction that deletes a job,
+/// if that job was claimed after the query started, while it locks another job that was too. So a
+/// transaction must not wait for the lock of a job once it has deleted or locked one, or it could be
+/// waiting for a query that waits for it. Hence:
+/// - this deletes several jobs without waiting for any, then those left one by one;
+/// - [`complete_and_fetch_job`] deletes first, when it has no lock yet. Its claim is a separate
+///   statement, which sees every job deleted before it started, so claims cannot form a cycle.
+pub async fn batch_complete_contended_jobs(
+    client: &impl JobConnection,
+    schema: &str,
+    worker_id: &str,
+    job_ids: &[i64],
+) -> Result<(), WorkerError> {
+    let mut left = job_ids.to_vec();
+    if left.len() > 1 {
+        let deleted: HashSet<i64> = client
+            .query_job(
+                &format!(
+                    "with completed as (
+  select id from \"{schema}\"._private_jobs where id = any($1::bigint[])
+    for update skip locked
+), j as (
+  delete from \"{schema}\"._private_jobs as jobs
+    using completed
+    where jobs.id = completed.id
+    returning jobs.id, jobs.job_queue_id
+), q as (
+  update \"{schema}\"._private_job_queues as job_queues
+    set locked_by = null, locked_at = null
+    from j
+    where job_queues.id = j.job_queue_id and job_queues.locked_by = $2::text
+)
+select id from j"
+                ),
+                &[(&job_ids, Type::INT8_ARRAY), (&worker_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|e| WorkerError::Database(e.to_string()))?
+            .iter()
+            .map(|row| row.get("id"))
+            .collect();
+        left.retain(|id| !deleted.contains(id));
+    }
+    for id in left {
+        batch_complete_jobs(client, schema, worker_id, &[id]).await?;
+    }
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use deadpool_postgres::{Hook, Manager, Pool};
 use pgworker_types::WorkerError;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Error, NoTls, Row};
 
@@ -40,7 +41,8 @@ pub type Params<'a> = [(&'a (dyn ToSql + Sync), Type)];
 /// A connection the worker's own statements can run on.
 ///
 /// Implemented by pooled connections, which prepare each statement once and then reuse it, so that
-/// Postgres does not parse and plan it again for every job, and by plain clients, which don't.
+/// Postgres does not parse and plan it again for every job, and run again a statement cancelled by a
+/// deadlock. Plain clients, which do neither, implement it too.
 pub trait JobConnection: Sync {
     fn query_job(
         &self,
@@ -67,27 +69,55 @@ impl JobConnection for tokio_postgres::Client {
     }
 }
 
+/// How many times Postgres may cancel a statement because of others before that is an error.
+const MAX_CONFLICTS: u32 = 5;
+
+/// Whether Postgres cancelled the statement because of others running at the same time. It then had
+/// no effect, and running it again is enough.
+fn is_conflict(error: &Error) -> bool {
+    [
+        SqlState::T_R_DEADLOCK_DETECTED,
+        SqlState::T_R_SERIALIZATION_FAILURE,
+    ]
+    .iter()
+    .any(|conflict| error.code() == Some(conflict))
+}
+
 impl JobConnection for deadpool_postgres::Client {
     async fn query_job(&self, text: &str, params: &Params<'_>) -> Result<Vec<Row>, Error> {
         let (types, values) = split(params);
-        let result = async {
-            let statement = self.prepare_typed_cached(text, &types).await?;
-            self.query(&statement, &values).await
+        for _ in 0..MAX_CONFLICTS {
+            let result = async {
+                let statement = self.prepare_typed_cached(text, &types).await?;
+                self.query(&statement, &values).await
+            }
+            .await;
+            match result {
+                Err(e) if is_conflict(&e) => {}
+                // The statement itself may be what is wrong, such as after a `DEALLOCATE ALL`:
+                // preparing it again lets the next call succeed.
+                result => return result.inspect_err(|_| self.statement_cache.clear()),
+            }
         }
-        .await;
-        result.inspect_err(|_| self.statement_cache.clear())
+        self.query_typed(text, params).await
     }
 
     async fn execute_job(&self, text: &str, params: &Params<'_>) -> Result<u64, Error> {
         let (types, values) = split(params);
-        let result = async {
-            let statement = self.prepare_typed_cached(text, &types).await?;
-            self.execute(&statement, &values).await
+        for _ in 0..MAX_CONFLICTS {
+            let result = async {
+                let statement = self.prepare_typed_cached(text, &types).await?;
+                self.execute(&statement, &values).await
+            }
+            .await;
+            match result {
+                Err(e) if is_conflict(&e) => {}
+                // The statement itself may be what is wrong, such as after a `DEALLOCATE ALL`:
+                // preparing it again lets the next call succeed.
+                result => return result.inspect_err(|_| self.statement_cache.clear()),
+            }
         }
-        .await;
-        // The statement itself may be what is wrong, such as after a `DEALLOCATE ALL`: preparing it
-        // again lets the next call succeed.
-        result.inspect_err(|_| self.statement_cache.clear())
+        self.execute_typed(text, params).await
     }
 }
 

@@ -271,7 +271,11 @@ async fn drain_until_empty(
 
         let job_id = job.id;
         let attempts = job.attempts;
+        let in_queue = job.queue_name.is_some();
         match handler(job).await {
+            Ok(()) if !in_queue => {
+                pgworker_db::complete_unqueued_job(&client, &schema, job_id).await?;
+            }
             Ok(()) => {
                 pgworker_db::batch_complete_jobs(&client, &schema, &worker_id, &[job_id]).await?;
             }

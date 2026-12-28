@@ -582,3 +582,126 @@ async fn pooled_connections_renew_their_statements() {
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert!(prepared_at().await > first);
 }
+
+#[tokio::test]
+async fn complete_and_fetch_job_does_both_or_neither() {
+    let Some((client, schema)) = test_schema("complete_and_fetch").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let config = std::env::var("DATABASE_URL").unwrap().parse().unwrap();
+    let pool = pgworker_db::job_pool(config, 1).expect("the pool should build");
+    let pooled = pool.get().await.expect("connecting should succeed");
+    let ids = task_ids(&client, &schema, &["greet"]).await;
+    let mut added = Vec::new();
+    for flags in [None, Some(vec!["skipped".to_string()]), None] {
+        let spec = JobSpec {
+            flags,
+            ..JobSpec::new("greet")
+        };
+        let job = pgworker_db::add_job(&client, &schema, &spec)
+            .await
+            .expect("add_job should succeed");
+        added.push(job.id);
+    }
+    let forbidden = ["skipped".to_string()];
+    let next = |completed| {
+        pgworker_db::complete_and_fetch_job(&pooled, &schema, "w", completed, &ids, &forbidden)
+    };
+    let left = async || -> Vec<(i64, bool)> {
+        client
+            .query(
+                &format!("select id, locked_by is not null from \"{schema}\".jobs order by id"),
+                &[],
+            )
+            .await
+            .expect("select should succeed")
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+    };
+
+    pgworker_db::fetch_jobs(&client, &schema, "w", &ids, 1, &forbidden)
+        .await
+        .expect("fetch_jobs should succeed");
+    client
+        .batch_execute(&format!(
+            "create function \"{schema}\".refuse() returns trigger language plpgsql as
+               $$ begin raise exception 'refused'; end; $$;
+             create trigger refuse_complete before delete on \"{schema}\"._private_jobs
+               for each row execute function \"{schema}\".refuse();"
+        ))
+        .await
+        .expect("installing the trigger should succeed");
+    next(added[0]).await.expect_err("completing is refused");
+    assert_eq!(
+        left().await,
+        [(added[0], true), (added[1], false), (added[2], false)]
+    );
+
+    client
+        .batch_execute(&format!(
+            "drop trigger refuse_complete on \"{schema}\"._private_jobs"
+        ))
+        .await
+        .expect("dropping the trigger should succeed");
+    let claimed = next(added[0]).await.expect("this should now succeed");
+    assert_eq!(claimed.map(|job| job.id), Some(added[2]));
+    assert_eq!(left().await, [(added[1], false), (added[2], true)]);
+
+    let claimed = next(added[2]).await.expect("this should succeed");
+    assert!(claimed.is_none(), "the only job left has a forbidden flag");
+    assert_eq!(left().await, [(added[1], false)]);
+}
+
+#[tokio::test]
+async fn contended_completion_does_not_hold_locks_while_waiting() {
+    let Some((client, schema)) = test_schema("contended").await else {
+        eprintln!("DATABASE_URL not set, skipping");
+        return;
+    };
+    let ids = task_ids(&client, &schema, &["greet"]).await;
+    for _ in 0..2 {
+        pgworker_db::add_job(&client, &schema, &JobSpec::new("greet"))
+            .await
+            .expect("add_job should succeed");
+    }
+    let mut jobs: Vec<i64> = pgworker_db::fetch_jobs(&client, &schema, "w", &ids, 10, &[])
+        .await
+        .expect("fetch_jobs should succeed")
+        .iter()
+        .map(|job| job.id)
+        .collect();
+    jobs.sort_unstable();
+
+    // Another connection locks the second job, then needs the first one.
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let (other, connection) = tokio_postgres::connect(&url, NoTls)
+        .await
+        .expect("connecting should succeed");
+    tokio::spawn(connection);
+    let lock = format!("select from \"{schema}\"._private_jobs where id = $1 for update");
+    other
+        .batch_execute("begin; set local deadlock_timeout = '10s'; set local lock_timeout = '3s'")
+        .await
+        .expect("begin should succeed");
+    other.execute(&lock, &[&jobs[1]]).await.expect("lock");
+
+    let complete = pgworker_db::batch_complete_contended_jobs(&client, &schema, "w", &jobs);
+    let contend = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        other
+            .execute(&lock, &[&jobs[0]])
+            .await
+            .expect("the first job should not be locked any more");
+        other.batch_execute("commit").await.expect("commit");
+    };
+    let (completed, ()) = tokio::join!(complete, contend);
+    completed.expect("completing should succeed");
+    let left: i64 = client
+        .query_one(&format!("select count(*) from \"{schema}\".jobs"), &[])
+        .await
+        .expect("count query should succeed")
+        .get(0);
+    assert_eq!(left, 0);
+}

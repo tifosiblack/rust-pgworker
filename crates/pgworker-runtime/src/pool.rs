@@ -153,6 +153,7 @@ impl WorkerPool {
                     schema: options.schema.clone(),
                     worker_id,
                     delay,
+                    contended: options.local_queue.is_none(),
                     events: events.clone(),
                     wake_tx,
                     graceful_rx: graceful_rx.clone(),
@@ -181,6 +182,7 @@ impl WorkerPool {
                 let slot = Slot {
                     worker_id: shared_id.clone().unwrap_or_else(random_worker_id),
                     completed_tx: completed_tx.clone(),
+                    finished: None,
                     shared: Arc::clone(&shared),
                     wake_rx: wake_rx.clone(),
                     graceful_rx: graceful_rx.clone(),
@@ -332,6 +334,8 @@ struct Slot {
     worker_id: String,
     /// Where successful jobs go if completing them is batched.
     completed_tx: Option<mpsc::Sender<CompletedJob>>,
+    /// A successful job to complete along with the next claim, which always follows right away.
+    finished: Option<i64>,
     wake_rx: watch::Receiver<()>,
     graceful_rx: watch::Receiver<bool>,
     forceful_rx: watch::Receiver<bool>,
@@ -340,7 +344,11 @@ struct Slot {
 impl Slot {
     async fn run(mut self) {
         let poll_interval = self.shared.options.poll_interval;
-        while !*self.graceful_rx.borrow() {
+        loop {
+            if *self.graceful_rx.borrow() {
+                self.complete_finished().await;
+                return;
+            }
             // The claim below sees every job announced so far, so only a notification arriving
             // from here on should cut the wait short. However many arrived while this slot was
             // busy, they cost it no extra poll.
@@ -368,8 +376,27 @@ impl Slot {
         }
     }
 
-    async fn claim(&self) -> Claim {
-        let shared = &*self.shared;
+    /// Whether a job can be completed by the query claiming the next one, which must thus always
+    /// happen, and without delay: a function computing the forbidden flags could take a while.
+    fn completes_with_next_claim(&self) -> bool {
+        let options = &self.shared.options;
+        options.local_queue.is_none()
+            && matches!(options.forbidden_flags, ForbiddenFlags::Static(_))
+    }
+
+    /// Completes the job waiting for the next claim, if any, on its own.
+    async fn complete_finished(&mut self) {
+        if let Some(job_id) = self.finished.take() {
+            let job = CompletedJob {
+                id: job_id,
+                in_queue: false,
+            };
+            self.complete(&job).await;
+        }
+    }
+
+    async fn claim(&mut self) -> Claim {
+        let shared = Arc::clone(&self.shared);
         let options = &shared.options;
 
         if let (Some(queue), Some(queue_options)) = (&shared.local_queue, &options.local_queue) {
@@ -394,6 +421,27 @@ impl Slot {
         }
 
         let flags = options.forbidden_flags.resolve().await;
+        if let Some(job_id) = self.finished
+            && let Some(client) = shared.client().await
+        {
+            let claimed = pgworker_db::complete_and_fetch_job(
+                &client,
+                &options.schema,
+                &self.worker_id,
+                job_id,
+                &shared.task_ids,
+                &flags,
+            )
+            .await;
+            if let Ok(claimed) = claimed {
+                self.finished = None;
+                shared.emit(WorkerEvent::JobSuccess { job_id });
+                return self.claimed(claimed);
+            }
+        }
+        // If doing both at once failed, do them separately: one may still work without the other.
+        self.complete_finished().await;
+
         let Some(client) = shared.client().await else {
             return Claim::Failed;
         };
@@ -406,19 +454,26 @@ impl Slot {
             &flags,
         )
         .await;
-        match fetched.map(|mut jobs| jobs.pop()) {
-            Ok(Some(job)) => Claim::Job(job),
-            Ok(None) => {
-                shared.emit(WorkerEvent::PollEmpty {
-                    worker_id: self.worker_id.clone(),
-                });
-                Claim::Empty
-            }
+        match fetched {
+            Ok(mut jobs) => self.claimed(jobs.pop()),
             Err(e) => {
                 shared.emit_error("fetch_jobs", e);
                 Claim::Failed
             }
         }
+    }
+
+    /// The outcome of a query claiming at most one job.
+    fn claimed(&self, job: Option<Job>) -> Claim {
+        job.map_or_else(
+            || {
+                self.shared.emit(WorkerEvent::PollEmpty {
+                    worker_id: self.worker_id.clone(),
+                });
+                Claim::Empty
+            },
+            Claim::Job,
+        )
     }
 
     /// Runs `job` and records its outcome. Breaks if a forceful shutdown interrupted it.
@@ -458,8 +513,10 @@ impl Slot {
                 if let Some(completed_tx) = &self.completed_tx {
                     // The receiver outlives every slot, so this cannot fail.
                     let _ = completed_tx.send(completed).await;
-                } else if self.complete(job_id).await {
-                    self.shared.emit(WorkerEvent::JobSuccess { job_id });
+                } else if !completed.in_queue && self.completes_with_next_claim() {
+                    self.finished = Some(job_id);
+                } else {
+                    self.complete(&completed).await;
                 }
             }
             Err(error) => {
@@ -475,21 +532,22 @@ impl Slot {
         ControlFlow::Continue(())
     }
 
-    /// Records a success; returns whether it reached the database (a failure is reported).
-    async fn complete(&self, job_id: i64) -> bool {
+    /// Records a success, and reports whether that worked.
+    async fn complete(&self, job: &CompletedJob) {
         let shared = &*self.shared;
         let Some(client) = shared.client().await else {
-            return false;
+            return;
         };
-        pgworker_db::batch_complete_jobs(
-            &client,
-            &shared.options.schema,
-            &self.worker_id,
-            &[job_id],
-        )
-        .await
-        .inspect_err(|e| shared.emit_error("batch_complete_jobs", e))
-        .is_ok()
+        let schema = &shared.options.schema;
+        let result = if job.in_queue {
+            pgworker_db::batch_complete_jobs(&client, schema, &self.worker_id, &[job.id]).await
+        } else {
+            pgworker_db::complete_unqueued_job(&client, schema, job.id).await
+        };
+        match result {
+            Ok(()) => shared.emit(WorkerEvent::JobSuccess { job_id: job.id }),
+            Err(e) => shared.emit_error("batch_complete_jobs", e),
+        }
     }
 
     /// Records a failure; returns whether it reached the database (if not, that is reported).
