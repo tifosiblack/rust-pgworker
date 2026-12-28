@@ -13,8 +13,9 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ### Changed
 
-- The worker prepares its queries once per connection, which nearly doubles the number of jobs per
-  second. See the [benchmarks](docs/benchmarks.md).
+- The worker processes 2.6 to 3.9 times as many jobs per second with default settings, and more than
+  graphile-worker. It prepares its queries once per connection, and completes a job and claims the
+  next one in a single transaction. See the [benchmarks](docs/benchmarks.md).
 - **Breaking for library users**: `WorkerOptions` and `RuntimeOptions` have a new field,
   `complete_job_batch_delay`. Code that lists every field must add it (`None` keeps the current
   behaviour).

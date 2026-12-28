@@ -20,9 +20,9 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// A job whose task succeeded, but which is still in the database.
 pub(crate) struct CompletedJob {
-    id: i64,
+    pub id: i64,
     /// Whether completing it lets another job of its named queue run.
-    in_queue: bool,
+    pub in_queue: bool,
 }
 
 impl From<&Job> for CompletedJob {
@@ -47,6 +47,8 @@ pub(crate) struct Completer {
     pub worker_id: String,
     /// How long to wait for more jobs after the first one of a batch.
     pub delay: Duration,
+    /// Whether slots claim jobs one at a time, rather than through the local queue.
+    pub contended: bool,
     pub events: WorkerEvents,
     /// Wakes idle slots.
     pub wake_tx: watch::Sender<()>,
@@ -117,9 +119,14 @@ impl Completer {
         let ids: Vec<i64> = jobs.iter().map(|job| job.id).collect();
         let result = match self.pool.get().await {
             Ok(client) => {
-                pgworker_db::batch_complete_jobs(&client, &self.schema, &self.worker_id, &ids)
-                    .await
-                    .map_err(|e| ("batch_complete_jobs", e.to_string()))
+                let (schema, worker_id) = (&self.schema, &self.worker_id);
+                if self.contended {
+                    pgworker_db::batch_complete_contended_jobs(&client, schema, worker_id, &ids)
+                        .await
+                } else {
+                    pgworker_db::batch_complete_jobs(&client, schema, worker_id, &ids).await
+                }
+                .map_err(|e| ("batch_complete_jobs", e.to_string()))
             }
             Err(e) => Err(("pool.get", e.to_string())),
         };
