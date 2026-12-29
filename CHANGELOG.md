@@ -5,6 +5,8 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+## 0.4.1
+
 ### Fixed
 
 - The GitHub release has its binaries again, including macOS arm64: 0.4.0 was published on npm and as
