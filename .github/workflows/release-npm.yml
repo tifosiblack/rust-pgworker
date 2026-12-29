@@ -47,7 +47,8 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             package: pgworker-darwin-x64
-          - os: macos-latest
+          # Cross-compiled: GitHub often has no arm64 macOS machine available for a long time.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             package: pgworker-darwin-arm64
           - os: windows-latest
@@ -66,8 +67,15 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p pgworker-cli --target ${{ matrix.target }}
       - name: Check that it runs
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: '"$BINARY" --version'
+      - name: Check that it is a signed arm64 binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        # An Intel machine cannot run it. Apple silicon refuses to run unsigned binaries.
+        run: |
+          lipo "$BINARY" -verify_arch arm64
+          codesign --verify --verbose "$BINARY"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.package }}
