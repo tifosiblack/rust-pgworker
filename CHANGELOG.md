@@ -5,6 +5,11 @@ All notable changes to rust-pgworker are documented here. Format loosely follows
 
 ## Unreleased
 
+### Changed
+
+- **Breaking for library users**: the minimum supported Rust version is now 1.95 (previously 1.89).
+- Dependencies are updated to their latest compatible versions.
+
 ## 0.4.1
 
 ### Fixed
