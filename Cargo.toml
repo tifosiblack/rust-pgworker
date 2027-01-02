@@ -20,7 +20,7 @@ members = [
 version = "0.4.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.89"
+rust-version = "1.95"
 repository = "https://github.com/tifosiblack/rust-pgworker"
 
 [workspace.dependencies]
