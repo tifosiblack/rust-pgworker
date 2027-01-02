@@ -68,7 +68,7 @@ limiting.
   macOS (Apple silicon, Intel) and Windows (x86_64) are published, each with a `.sha256` file.
 - **Container.** `docker run --rm -e DATABASE_URL=postgres://... ghcr.io/tifosiblack/rust-pgworker`.
   See [docs/docker.md](docs/docker.md).
-- **From source.** Requires Rust 1.95 or newer:
+- **From source.** Requires Rust 1.101 or newer:
 
   ```sh
   cargo install --git https://github.com/tifosiblack/rust-pgworker pgworker-cli
