@@ -111,9 +111,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.101
+        id: rust
       - uses: Swatinem/rust-cache@v2
+      # Name the toolchain: rust-toolchain.toml would otherwise select `stable`.
       - name: Check
-        run: cargo check --workspace --all-targets --locked
+        run: cargo +${{ steps.rust.outputs.name }} check --workspace --all-targets --locked
 
   website:
     name: Documentation site
